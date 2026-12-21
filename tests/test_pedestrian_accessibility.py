@@ -38,12 +38,12 @@ def stations():
 
 def test_accessibility_counts_reachable_network(walking_graph, stations):
     result = compute_station_accessibility(
-        walking_graph, stations, thresholds_min=[1], walking_speed_kmh=6.0
+        walking_graph, stations, thresholds_min=[2], walking_speed_kmh=6.0
     )
     assert len(result) == 1
     assert result.loc[0, "station_id"] == "Station test"
-    assert result.loc[0, "reachable_nodes_1min"] == 3
-    assert result.loc[0, "reachable_edges_1min"] == 2
+    assert result.loc[0, "reachable_nodes_2min"] == 3
+    assert result.loc[0, "reachable_edges_2min"] == 2
 
 
 def test_service_area_is_polygonal_and_non_empty(walking_graph, stations):
