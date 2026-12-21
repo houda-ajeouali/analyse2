@@ -9,3 +9,5 @@ KPI-12,Décès mensuels moyens (zéros inclus),Province de Nouaceur · 2016,déc
 KPI-05,Saturation moyenne Busway (22 mois actifs),Casablanca · 2024–2025,%,74.3545,74.3545,0.0,0.001,PASS
 KPI-13,IPC Transport annuel Casablanca (natif),Casablanca · 2025,Base 2017,117.1667,117.1667,0.0,0.001,PASS
 KPI-06,Observations travel_time officielles (hors KPI_Estimes),Tous segments · official_only,lignes,0.0,0.0,0.0,0.0,PASS
+KPI-14,Population régionale (9 provinces) — RGPH 2014,Casablanca-Settat · 2014-09,habitants,6861739,6861739,0,0,PASS
+KPI-15,Population régionale (9 provinces) — RGPH 2024,Casablanca-Settat · 2024-09,habitants,7688967,7688967,0,0,PASS

@@ -107,3 +107,38 @@ def test_seasonality_profile_controlled() -> None:
     assert seas["trough_month"].startswith("Fév")
     assert seas["seasonal_amplitude_pts"] > 60.0
     assert seas["n_official_direct"] == 36
+
+
+def test_structural_shock_detection_never_bridges_calendar_gaps() -> None:
+    rng = np.random.default_rng(17)
+    dates_a = pd.date_range("2018-01-01", periods=18, freq="MS")
+    dates_b = pd.date_range("2021-01-01", periods=18, freq="MS")
+    vals_a = 100.0 + rng.normal(0.0, 0.5, len(dates_a))
+    vals_b = 1000.0 + rng.normal(0.0, 0.5, len(dates_b))
+    df = pd.DataFrame({
+        "date": dates_a.append(dates_b),
+        "value": np.concatenate([vals_a, vals_b]),
+        "event": "",
+    })
+
+    # Le saut artificiel entre les deux blocs ne doit pas être signalé comme choc.
+    breaks = detect_structural_breaks(df, z_threshold=3.0)
+    assert not (breaks["Date"] == "2021-01").any()
+
+
+def test_stationarity_alpha_must_be_a_probability() -> None:
+    with pytest.raises(ValueError, match="alpha"):
+        compute_stationarity_tests(pd.Series(np.arange(30, dtype=float)), alpha=1.0)
+
+
+def test_stationarity_diagnostics_preserve_missing_annual_periods() -> None:
+    rng = np.random.default_rng(29)
+    years = pd.date_range("2000-12-31", periods=20, freq="YE")
+    values = pd.Series(
+        rng.normal(10.0, 1.0, 20),
+        index=years,
+    ).drop(index=years[9:11])
+    result = compute_stationarity_tests(values)
+    assert result["success"] is False
+    assert result["gap_info"]["had_gaps"] is True
+    assert result["gap_info"]["block_len"] == 9

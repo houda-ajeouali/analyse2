@@ -146,44 +146,129 @@ def moving_block_bootstrap_ci(
     groups: pd.Series | np.ndarray | None = None,
 ) -> dict[str, Any]:
     """
-    Calcule un intervalle de confiance par Moving Block Bootstrap (MI-079) :
-      - Sur une série univariée : rééchantillonnage par blocs temporels contigus.
-      - Sur un panel multi-territoires (dates + groups) : rééchantillonnage par blocs de DATES
-        entières (clusters transversaux complets) afin de ne jamais mélanger des territoires
-        adjacents ni franchir artificiellement des lacunes.
+    Moving Block Bootstrap avec blocs temporels réellement contigus.
+
+    En panel, chaque cluster de date est rééchantillonné en entier. Les blocs
+    candidats sont construits séparément dans chaque séquence de dates régulières :
+    aucune fenêtre ne peut franchir une lacune temporelle. Les IC restent des IC
+    d'échantillonnage et ne quantifient pas l'incertitude de reconstruction des données.
     """
-    val_s = pd.to_numeric(pd.Series(values), errors="coerce").replace([np.inf, -np.inf], np.nan)
-    if dates is not None and groups is not None:
+    if not isinstance(n_boot, (int, np.integer)) or n_boot < 1:
+        raise ValueError("n_boot doit être un entier strictement positif.")
+    if not 0.0 < float(confidence) < 1.0:
+        raise ValueError("confidence doit être strictement comprise entre 0 et 1.")
+    if block_length is not None and (
+        not isinstance(block_length, (int, np.integer)) or block_length < 1
+    ):
+        raise ValueError("block_length doit être un entier strictement positif.")
+
+    raw_values = pd.to_numeric(pd.Series(values), errors="coerce").replace(
+        [np.inf, -np.inf], np.nan
+    )
+    use_panel = dates is not None and groups is not None
+
+    if use_panel:
+        date_values = pd.to_datetime(pd.Series(dates), errors="coerce")
+        group_values = pd.Series(groups).astype("string")
+        if not (len(raw_values) == len(date_values) == len(group_values)):
+            raise ValueError("values, dates et groups doivent avoir exactement la même longueur.")
+
         panel = pd.DataFrame(
-            {
-                "v": val_s.to_numpy(dtype=float),
-                "d": pd.to_datetime(dates, errors="coerce").to_numpy(),
-                "g": pd.Series(groups).astype(str).to_numpy(),
+            {"v": raw_values.to_numpy(), "d": date_values.to_numpy(), "g": group_values.to_numpy()}
+        ).dropna(subset=["v", "d", "g"])
+        panel = panel.sort_values(["d", "g"], kind="stable").reset_index(drop=True)
+        uniq_dates = pd.DatetimeIndex(panel["d"].drop_duplicates().sort_values())
+        n_t = len(uniq_dates)
+
+        if n_t < 6:
+            return {
+                "valid": False,
+                "estimate": float(statistic_fn(panel["v"].to_numpy(dtype=float))) if not panel.empty else np.nan,
+                "ci_low": np.nan,
+                "ci_high": np.nan,
+                "block_length": int(block_length or 0),
+                "n_boot": int(n_boot),
+                "confidence": float(confidence),
+                "resampling_mode": "date_cluster_block",
+                "valid_block_starts": 0,
+                "max_contiguous_run": int(n_t),
+                "note": (
+                    "Effectif temporel insuffisant pour un bootstrap par dates "
+                    f"(n = {n_t} périodes distinctes ; minimum requis = 6)."
+                ),
             }
-        ).dropna(subset=["v", "d"])
-        n = int(len(panel))
-        uniq_dates = np.sort(panel["d"].unique())
-        if len(uniq_dates) >= 6 and panel["g"].nunique() > 1:
-            n_t = len(uniq_dates)
-            date_buckets = [panel.loc[panel["d"] == dt, "v"].to_numpy(dtype=float) for dt in uniq_dates]
-            b_len = block_length if block_length is not None else max(2, min(12, int(round(n_t ** (1.0 / 3.0)))))
-            b_len = min(b_len, n_t)
-            n_blocks_avail = n_t - b_len + 1
-            n_blocks_draw = int(np.ceil(n_t / b_len))
+
+        if n_t >= 6:
+            deltas = np.diff(uniq_dates.asi8)
+            positive_deltas = deltas[deltas > 0]
+            typical_step = int(np.median(positive_deltas)) if len(positive_deltas) else 0
+            # Tolérance de 50 % : une fenêtre ne traverse pas une période absente.
+            contiguous = np.ones(n_t - 1, dtype=bool)
+            if typical_step > 0:
+                contiguous = deltas <= int(typical_step * 1.5)
+
+            run_ids = np.zeros(n_t, dtype=int)
+            if n_t > 1:
+                run_ids[1:] = np.cumsum(~contiguous)
+            runs = [
+                np.flatnonzero(run_ids == run_id)
+                for run_id in np.unique(run_ids)
+            ]
+            max_run = max((len(run) for run in runs), default=0)
+
+            requested = (
+                int(block_length)
+                if block_length is not None
+                else max(2, min(12, int(round(n_t ** (1.0 / 3.0)))))
+            )
+            b_len = min(requested, max_run) if block_length is None else requested
+            if b_len < 2 or b_len > max_run:
+                return {
+                    "valid": False,
+                    "estimate": float(statistic_fn(panel["v"].to_numpy(dtype=float))),
+                    "ci_low": np.nan,
+                    "ci_high": np.nan,
+                    "block_length": int(b_len),
+                    "n_boot": int(n_boot),
+                    "confidence": float(confidence),
+                    "resampling_mode": "date_cluster_block",
+                    "valid_block_starts": 0,
+                    "max_contiguous_run": int(max_run),
+                    "note": (
+                        "Bootstrap panel impossible sans franchir une lacune temporelle : "
+                        f"taille de bloc demandée = {b_len}, plus longue séquence contiguë = {max_run} dates."
+                    ),
+                }
+
+            valid_starts: list[int] = []
+            for run in runs:
+                if len(run) >= b_len:
+                    valid_starts.extend(int(run[offset]) for offset in range(len(run) - b_len + 1))
+
+            date_buckets = [
+                panel.loc[panel["d"] == dt, "v"].to_numpy(dtype=float)
+                for dt in uniq_dates
+            ]
             rng = np.random.default_rng(seed)
             boot_stats = np.empty(n_boot, dtype=float)
+            bootstrap_sample_sizes = np.empty(n_boot, dtype=int)
             for i in range(n_boot):
-                starts = rng.integers(0, n_blocks_avail, size=n_blocks_draw)
-                drawn_dates: list[np.ndarray] = []
-                count_d = 0
-                for s in starts:
-                    for off in range(b_len):
-                        if count_d >= n_t:
+                sampled_dates: list[np.ndarray] = []
+                sampled_rows = 0
+                # Tirer des blocs complets jusqu'à atteindre l'effectif cible.
+                # Ne jamais tronquer le dernier cluster-date : le panel peut être déséquilibré.
+                while sampled_rows < len(panel):
+                    start_pos = int(rng.choice(valid_starts))
+                    for date_pos in range(start_pos, start_pos + b_len):
+                        bucket = date_buckets[date_pos]
+                        sampled_dates.append(bucket)
+                        sampled_rows += len(bucket)
+                        if sampled_rows >= len(panel):
                             break
-                        drawn_dates.append(date_buckets[s + off])
-                        count_d += 1
-                sample = np.concatenate(drawn_dates)
+                sample = np.concatenate(sampled_dates)
+                bootstrap_sample_sizes[i] = len(sample)
                 boot_stats[i] = float(statistic_fn(sample))
+
             alpha = 1.0 - confidence
             return {
                 "valid": True,
@@ -194,13 +279,18 @@ def moving_block_bootstrap_ci(
                 "n_boot": int(n_boot),
                 "confidence": float(confidence),
                 "resampling_mode": "date_cluster_block",
+                "valid_block_starts": int(len(valid_starts)),
+                "max_contiguous_run": int(max_run),
+                "bootstrap_sample_size_min": int(bootstrap_sample_sizes.min()),
+                "bootstrap_sample_size_max": int(bootstrap_sample_sizes.max()),
                 "note": (
-                    f"Block bootstrap par clusters de dates ({b_len} périodes, {n_t} dates × {panel['g'].nunique()} territoires, "
-                    f"{n_boot} rééchantillonnages) préservant la dépendance temporelle et transversale."
+                    f"Bootstrap par clusters de dates : blocs de {b_len} périodes contiguës, "
+                    f"{len(valid_starts)} départs admissibles, {n_t} dates et "
+                    f"{panel['g'].nunique()} territoires. Aucune lacune franchie."
                 ),
             }
 
-    arr = np.asarray(val_s.dropna(), dtype=float)
+    arr = np.asarray(raw_values.dropna(), dtype=float)
     n = len(arr)
     if n < 6:
         return {
@@ -212,12 +302,18 @@ def moving_block_bootstrap_ci(
             "note": "Effectif insuffisant (n < 6) pour un block bootstrap fiable.",
         }
 
-    # Règle heuristique classique l ≈ round(n^(1/3)) bornée entre 2 et 12
-    b_len = block_length if block_length is not None else max(2, min(12, int(round(n ** (1.0 / 3.0)))))
-    b_len = min(b_len, n)
+    b_len = int(block_length) if block_length is not None else max(2, min(12, int(round(n ** (1.0 / 3.0)))))
+    if b_len > n:
+        return {
+            "valid": False,
+            "estimate": float(statistic_fn(arr)),
+            "ci_low": np.nan,
+            "ci_high": np.nan,
+            "block_length": b_len,
+            "note": f"Taille de bloc ({b_len}) supérieure à l'effectif disponible (n = {n}).",
+        }
     n_blocks_avail = n - b_len + 1
     n_blocks_draw = int(np.ceil(n / b_len))
-
     rng = np.random.default_rng(seed)
     boot_stats = np.empty(n_boot, dtype=float)
     for i in range(n_boot):
@@ -226,23 +322,20 @@ def moving_block_bootstrap_ci(
         boot_stats[i] = float(statistic_fn(sample))
 
     alpha = 1.0 - confidence
-    ci_low = float(np.quantile(boot_stats, alpha / 2.0))
-    ci_high = float(np.quantile(boot_stats, 1.0 - alpha / 2.0))
     return {
         "valid": True,
         "estimate": float(statistic_fn(arr)),
-        "ci_low": ci_low,
-        "ci_high": ci_high,
+        "ci_low": float(np.quantile(boot_stats, alpha / 2.0)),
+        "ci_high": float(np.quantile(boot_stats, 1.0 - alpha / 2.0)),
         "block_length": int(b_len),
         "n_boot": int(n_boot),
         "confidence": float(confidence),
         "resampling_mode": "univariate_block",
         "note": (
-            f"Block bootstrap mobile (taille de bloc = {b_len} mois, {n_boot} rééchantillonnages) "
-            "tenant compte de la dépendance temporelle locale ; ne mesure pas l'incertitude des données synthétiques."
+            f"Block bootstrap mobile (taille de bloc = {b_len} observations, {n_boot} rééchantillonnages) "
+            "tenant compte de la dépendance temporelle locale ; ne mesure pas l'incertitude des données reconstruites."
         ),
     }
-
 
 def compare_reliability_modes_sensitivity(
     df: pd.DataFrame,

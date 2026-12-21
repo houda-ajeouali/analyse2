@@ -58,10 +58,41 @@ def compute_reconstruction_metrics(
     """
     yt_full = np.asarray(y_true, dtype=float)
     yp_full = np.asarray(y_pred, dtype=float)
+    if yt_full.ndim != 1 or yp_full.ndim != 1:
+        raise ValueError("y_true et y_pred doivent être des vecteurs 1D.")
+    if len(yt_full) != len(yp_full):
+        raise ValueError("y_true et y_pred doivent avoir la même longueur.")
+    if constraint_type not in {"sum", "calendar_weighted_mean", "mean"}:
+        raise ValueError("constraint_type doit être 'sum', 'calendar_weighted_mean' ou 'mean'.")
+
     if eval_mask is None:
         mask = np.isfinite(yt_full) & np.isfinite(yp_full)
     else:
-        mask = np.asarray(eval_mask, dtype=bool) & np.isfinite(yt_full) & np.isfinite(yp_full)
+        eval_mask_array = np.asarray(eval_mask, dtype=bool)
+        if eval_mask_array.ndim != 1 or len(eval_mask_array) != len(yt_full):
+            raise ValueError("eval_mask doit être un vecteur 1D de même longueur que y_true.")
+        mask = eval_mask_array & np.isfinite(yt_full) & np.isfinite(yp_full)
+
+    if (years is None) != (months is None):
+        raise ValueError("years et months doivent être fournis ensemble.")
+    if years is not None and months is not None:
+        years_array = np.asarray(years)
+        months_array = np.asarray(months)
+        if years_array.ndim != 1 or months_array.ndim != 1:
+            raise ValueError("years et months doivent être des vecteurs 1D.")
+        if len(years_array) != len(yt_full) or len(months_array) != len(yt_full):
+            raise ValueError("years et months doivent avoir la même longueur que y_true.")
+        try:
+            years_numeric = years_array.astype(float)
+            months_numeric = months_array.astype(float)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("years et months doivent contenir des valeurs numériques.") from exc
+        if not np.all(np.isfinite(years_numeric)) or not np.all(np.isfinite(months_numeric)):
+            raise ValueError("years et months doivent contenir des valeurs finies.")
+        if not np.all(years_numeric == np.floor(years_numeric)):
+            raise ValueError("years doit contenir des années entières.")
+        if not np.all((months_numeric >= 1) & (months_numeric <= 12) & (months_numeric == np.floor(months_numeric))):
+            raise ValueError("months doit contenir des entiers compris entre 1 et 12.")
 
     yt = yt_full[mask]
     yp = yp_full[mask]
@@ -112,7 +143,7 @@ def compute_reconstruction_metrics(
         rel_errs = []
         for yr in np.unique(yrs):
             idx = np.where((yrs == yr) & both_ok)[0]
-            if len(idx) == 12:
+            if len(idx) == 12 and np.array_equal(np.sort(mos[idx]), np.arange(1, 13)):
                 if constraint_type == "sum":
                     t_agg = float(np.sum(yt_full[idx]))
                     p_agg = float(np.sum(yp_full[idx]))
@@ -126,7 +157,8 @@ def compute_reconstruction_metrics(
                 if abs(t_agg) > 1e-9:
                     rel_errs.append(100.0 * abs(p_agg - t_agg) / abs(t_agg))
         if rel_errs:
-            ann_err_pct = float(np.mean(rel_errs))
+            # Conserver le pire écart annuel : la moyenne peut masquer une année non réconciliée.
+            ann_err_pct = float(np.max(rel_errs))
 
         # Distorsion du taux de croissance MoM (en points de pourcentage)
         valid_pos = both_ok & (yt_full > 1e-9) & (yp_full > 1e-9)
@@ -151,7 +183,7 @@ def compute_reconstruction_metrics(
         shares_p = []
         for yr in np.unique(yrs):
             idx = np.where((yrs == yr) & both_ok)[0]
-            if len(idx) == 12 and float(np.sum(yt_full[idx])) > 1e-9 and float(np.sum(yp_full[idx])) > 1e-9:
+            if len(idx) == 12 and np.array_equal(np.sort(mos[idx]), np.arange(1, 13)) and float(np.sum(yt_full[idx])) > 1e-9 and float(np.sum(yp_full[idx])) > 1e-9:
                 shares_t.append(100.0 * yt_full[idx] / float(np.sum(yt_full[idx])))
                 shares_p.append(100.0 * yp_full[idx] / float(np.sum(yp_full[idx])))
         if shares_t:
@@ -314,7 +346,7 @@ def _run_disaggregation_benchmark_on_series(
     annual_targets: dict[int, float] = {}
     for yr in np.unique(years):
         idx = np.where(years == yr)[0]
-        if len(idx) == 12:
+        if len(idx) == 12 and np.array_equal(np.sort(months[idx]), np.arange(1, 13)):
             if constraint_type == "sum":
                 annual_targets[int(yr)] = float(np.sum(y_true[idx]))
             elif constraint_type == "calendar_weighted_mean":
@@ -361,7 +393,7 @@ def _run_disaggregation_benchmark_on_series(
         if integer_valued and constraint_type == "sum":
             for yr, tgt in annual_targets.items():
                 idx = np.where(years == yr)[0]
-                if len(idx) == 12 and np.all(np.isfinite(yh[idx])):
+                if len(idx) == 12 and np.array_equal(np.sort(months[idx]), np.arange(1, 13)) and np.all(np.isfinite(yh[idx])):
                     yh[idx] = hamilton_integer_round(yh[idx], target_sum=int(round(tgt))).astype(float)
 
         met = compute_reconstruction_metrics(
@@ -763,6 +795,22 @@ Toutes les expériences ci-dessous reposent **exclusivement sur les observations
 | **Indices économiques (`IPC_Transport`, `IPC_Carburants`)** | 232 mois officiels (Casablanca & Settat) | **100 % officiel (non modifié)** — non transférable à la demande de mobilité | Une méthode performante sur l'IPC ne garantit pas sa validité sur la fréquentation TC ou les accidents. |
 | **Immatriculations (`Immatriculations_Nouvelles`)** | Aucun mois officiel direct dans le CSV | **Transférée / faiblement validée** (bilan annuel NARSA contraint) | Aucune validation mensuelle directe disponible : seules les contraintes annuelles et la continuité interannuelle (Denton-Cholette) sont garanties. |
 | **Tarifs, infrastructures, opérationnels (`Tarif_Moyen_MAD`, `Temps_Trajet`, `Frequence`, `Recettes`, `Parc_Auto`, `PIB_Regional_MDH`)** | Paliers discrets / constants | **Non validé — conservé à l'identique** | Aucune variabilité mensuelle artificielle n'est fabriquée. |
+
+---
+
+## 6. Limites explicites des lacunes longues et des ancres RGPH
+
+Le banc empirique masque des lacunes intérieures jusqu'à **24 mois**. Il ne valide donc pas directement les lacunes de production plus longues :
+
+| Série | Lacune de production | Horizon du banc de référence | Statut |
+| --- | ---: | ---: | --- |
+| Bus_Casa, Grand Casablanca (2014–2018) | 60 mois | 12 mois | Validation extrapolée, non validation directe sur 60 mois. |
+| Sécurité routière, Grand Casablanca (2008–2011) | 48 mois | 6 mois | Validation extrapolée, non validation directe sur 48 mois. |
+
+Les intervalles issus de la variance a posteriori de Kalman sur ces longues lacunes ne démontrent pas une couverture empirique sur 48 ou 60 mois.
+
+Les neuf ancres provinciales HCP contrôlées au mois du recensement totalisent **6 861 739** habitants en 2014-09 et **7 688 967** en 2024-09. Le tableau national détaillé RGPH 2024 concorde avec le CSV ; une page régionale HCP affiche séparément **7 866 967**, écart de 178 000 documenté en attente de clarification. Le fichier de métadonnées doit être régénéré après cette mise à jour du pipeline.
+
 """
     r_path.write_text(md, encoding="utf-8")
     return r_path, c_path

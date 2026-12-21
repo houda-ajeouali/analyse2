@@ -240,7 +240,7 @@ def render_page() -> None:
                 f"Projection exploratoire — série à {rec_pct_series:.1f} % reconstruite",
                 f"{vintage_audit.get('evaluation_regime', '')}. Les métriques de test mesurent l'adéquation sur des "
                 "valeurs mensuelles reconstruites (et non des relevés mensuels directs). La règle de parcimonie privilégie "
-                "les baselines robustes lorsqu'aucun modèle complexe ne démontre de gain net en backtesting.",
+                "les baselines robustes lorsqu'aucun modèle complexe ne démontre de gain net sur la Validation.",
                 warning=True,
             )
         last_hist_val = float(hist_df["value"].iloc[-1])
@@ -249,6 +249,10 @@ def render_page() -> None:
         end_fc_dt = pd.Timestamp(fut_df["date"].iloc[-1]).strftime("%Y-%m")
         delta_pct = ((end_fc_val - last_hist_val) / abs(last_hist_val) * 100.0) if abs(last_hist_val) > 1e-9 else None
 
+        mase_lag_label = (
+            "lag 12 (naïf saisonnier)" if prepared.frequency == "MS" and split_meta["n_train"] > 14
+            else "lag 1 (naïf)"
+        )
         kpi_row(
             [
                 {
@@ -261,7 +265,7 @@ def render_page() -> None:
                 {
                     "label": "Test MASE (intact)",
                     "value": format_number(t_met["mase"], 3),
-                    "unit": "< 1 = bat Naïf",
+                    "unit": f"< 1 = bat la référence {mase_lag_label}",
                     "period": f"Test : {split_meta['test_start']} → {split_meta['test_end']}",
                     "tone": "success" if (t_met["mase"] is not None and t_met["mase"] < 1.0) else "amber",
                 },
@@ -410,7 +414,7 @@ def render_page() -> None:
     with tab_comp:
         section_header(
             "Benchmark multi-modèles (Validation, Backtesting & Test final intact)",
-            "Tous les modèles sont comparés sur les mêmes dates de Test via `Ratio MAE vs Naïf (Test)` (< 1 = bat la persistance hors échantillon) et via MASE (rapporté à l'erreur saisonnière d'entraînement).",
+            "Tous les modèles sont comparés sur les mêmes dates de Test via les ratios MAE face au naïf persistant et au naïf saisonnier (< 1 = meilleure performance hors échantillon), en complément du MASE calculé sur l'échelle d'entraînement.",
         )
         fig_mase = plot_model_comparison_mase(comp_df, best_model_key=best_key)
         render_plotly(fig_mase, key=f"fc_plot_mase_{target_id}_{freq}_{rel_mode}")
@@ -456,6 +460,19 @@ def render_page() -> None:
         )
         bt_art = pipe["models"][bt_model]
         bt_data = bt_art["backtest"]
+        residual_diag = bt_art.get("residual_diagnostics", {})
+        st.caption(
+            f"Diagnostics résiduels hors échantillon (n={residual_diag.get('n', 0)}) — "
+            f"Ljung–Box p={format_number(residual_diag.get('ljung_box_pvalue'), 3)} · "
+            f"ARCH LM p={format_number(residual_diag.get('arch_pvalue'), 3)} · "
+            f"Jarque–Bera p={format_number(residual_diag.get('jarque_bera_pvalue'), 3)}. "
+            "Tests descriptifs, à interpréter prudemment sur petits échantillons."
+        )
+        st.caption(
+            f"Nested tuning par origine : {bt_data.get('n_folds_completed', 0)} fold(s) terminé(s) · "
+            f"{bt_data.get('n_folds_skipped', 0)} ignoré(s) pour historique insuffisant. "
+            "Chaque fold retune uniquement sur son passé ; les folds ignorés ne sont pas remplacés par un réglage futur."
+        )
 
         c_bt1, c_bt2 = st.columns([1.3, 1.0], gap="medium")
         with c_bt1:
@@ -470,6 +487,15 @@ def render_page() -> None:
             fig_res = plot_test_residuals(bt_art["test_df"], bt_art["model_label"], prepared.unit)
             render_plotly(fig_res, key=f"fc_plot_res_{target_id}_{bt_model}_{freq}_{rel_mode}")
 
+        exog_backtest_df = bt_data.get("exogenous_forecast_df", pd.DataFrame())
+        if not exog_backtest_df.empty:
+            section_header("Erreur des variables exogènes projetées par origine")
+            st.caption(
+                "Les exogènes réelles de la fenêtre future servent uniquement à mesurer l'erreur après prévision ; "
+                "elles ne sont jamais fournies au modèle lors du fold."
+            )
+            render_dataframe(styled_table(exog_backtest_df.round(3)))
+
         if not bt_data["folds_df"].empty:
             section_header("Performances détaillées par origine de backtesting (fenêtre expansive)")
             render_dataframe(styled_table(bt_data["folds_df"]))
@@ -480,7 +506,10 @@ def render_page() -> None:
                 key="fc_export_bt",
             )
         else:
-            st.info("Historique insuffisant pour découper plusieurs fenêtres de backtesting.")
+            st.info(
+                "Aucun fold imbriqué exploitable : l'historique antérieur est trop court pour retuner "
+                "sans utiliser d'information future. Le backtesting n'est pas interprété comme preuve de performance."
+            )
 
     # =========================================================================
     # ONGLET 5 : INCERTITUDE ET FIABILITÉ

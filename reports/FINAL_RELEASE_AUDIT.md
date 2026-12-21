@@ -33,3 +33,22 @@
 | 22 | Rapport académique français (25 sections) & plan de soutenance | **PASSED** | `docs/ACADEMIC_REPORT.md` (25 chapitres) et `docs/PRESENTATION_OUTLINE.md` mis à jour avec résultats et captures réels. |
 | 23 | Prêt pour déploiement natif Streamlit Community Cloud | **PASSED** | Entrée `app.py`, chemins relatifs, `12,61 Mo` d'assets, `86,7 Mo` pic RAM, aucun secret requis. |
 | 24 | Exclusion stricte de Docker / conteneurs | **PASSED** | `0` fichier Dockerfile / docker-compose / .dockerignore / Kubernetes dans le dépôt. |
+
+
+---
+
+## Addendum — état réel de la branche `audit/data-provenance-clarity` (21 décembre 2026)
+
+**Important :** la grille de 24 critères ci-dessus est un audit historique daté du 15 décembre 2026, réalisé sur `feature/final-consolidated-release`. Elle ne constitue pas, à elle seule, une preuve que chacun de ces critères a été revalidé sur la branche actuelle.
+
+### Vérifications récentes disponibles
+
+- **Tests locaux rapportés :** 217 réussis, 0 échec, 25 avertissements, couverture 67 %, durée 163,62 s, après régénération des métadonnées. Les avertissements restent à classifier. Voir `reports/TEST_RESULTS.md`.
+- **GitHub Actions :** aucune exécution `push` disponible pour le commit de documentation audité ; la validation distante n'est donc pas revendiquée.
+- **Traçabilité tabulaire :** les 18 références sont recensées, mais le registre indique toujours qu'aucune pièce primaire tabulaire n'est archivée dans le dépôt. Les statuts internes du CSV ne remplacent pas une vérification documentaire indépendante. Voir `reports/DATA_PROVENANCE_AUDIT.md`.
+- **Reconstruction des longues lacunes :** les cas de 48 et 60 mois sont désormais signalés comme extrapolations par rapport au banc empirique disponible ; ils ne doivent pas être décrits comme directement validés.
+- **Ancre démographique RGPH 2024 :** les neuf valeurs provinciales/préfectorales totalisent 7 688 967 dans les tableaux détaillés contrôlés. Une page régionale HCP affiche séparément 7 866 967 ; l'écart de 178 000 reste documenté comme non résolu et aucune valeur du dataset n'a été modifiée sur cette base.
+
+### Verdict de portée
+
+La branche dispose d'une base analytique et logicielle avancée, avec une suite de tests locale étendue. Elle ne doit toutefois pas être présentée comme une publication entièrement revalidée tant que les contrôles CI distants, la classification des avertissements et les limites de provenance documentées ci-dessus ne sont pas traités. Cet addendum prévaut sur toute lecture de la grille historique qui semblerait affirmer le contraire pour la branche actuelle.

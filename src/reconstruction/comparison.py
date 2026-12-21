@@ -19,11 +19,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from src.reconstruction.indicator_registry import RECONSTRUCTION_SPECS
 from src.reconstruction.method_selection import select_best_methods_from_validation
-from src.reconstruction.provenance import verify_official_rows_preserved
+from src.reconstruction.provenance import (
+    ORIGINAL_CSV_SHA256,
+    verify_official_rows_preserved,
+    verify_original_dataset_immutability,
+)
 from src.reconstruction.reconciliation import verify_physical_constraints
 
 
@@ -38,18 +43,177 @@ def _md_table(rows: list[dict[str, Any]], cols: list[str]) -> str:
 
 def _step_jump_metrics(df: pd.DataFrame, seg: str, zone: str, col: str) -> tuple[float | None, float | None, float | None]:
     sub = df[(df["Segment"] == seg) & (df["Zone"] == zone)].sort_values("Date").copy()
-    sub["_v"] = pd.to_numeric(sub[col], errors="coerce")
-    sub = sub[sub["_v"].notna() & (sub["_v"] > 0)]
     if len(sub) < 14:
         return None, None, None
-    sub["pct"] = sub["_v"].pct_change().abs() * 100.0
-    jan = sub[sub["Mois"] == 1]["pct"].dropna()
-    oth = sub[sub["Mois"] != 1]["pct"].dropna()
-    if jan.empty or oth.empty:
+    dates = pd.to_datetime(sub["Date"], errors="coerce")
+    values = pd.to_numeric(sub[col], errors="coerce").to_numpy(dtype=float)
+    if dates.isna().any():
         return None, None, None
-    jm = float(jan.mean())
-    om = float(oth.mean())
+    serial = dates.dt.year.to_numpy(dtype=int) * 12 + dates.dt.month.to_numpy(dtype=int)
+    consecutive = np.diff(serial) == 1
+    previous = values[:-1]
+    current = values[1:]
+    valid = consecutive & np.isfinite(previous) & np.isfinite(current) & (previous > 0) & (current > 0)
+    pct = np.abs((current[valid] - previous[valid]) / previous[valid]) * 100.0
+    next_months = dates.dt.month.to_numpy(dtype=int)[1:][valid]
+    jan = pct[next_months == 1]
+    oth = pct[next_months != 1]
+    if len(jan) == 0 or len(oth) == 0:
+        return None, None, None
+    jm = float(np.mean(jan))
+    om = float(np.mean(oth))
     return round(jm, 2), round(om, 2), round(jm / max(1e-6, om), 2)
+
+
+def _check_unvalidated_metadata(metadata_df: pd.DataFrame) -> bool:
+    """Vérifie que les cellules non validées sont explicitement conservées ou justifiées."""
+    required = {
+        "Original_Value",
+        "Reconstructed_Value",
+        "Original_Status",
+        "Candidate_Status",
+        "Validation_Status",
+        "Change_Reason",
+    }
+    if metadata_df is None or metadata_df.empty or not required.issubset(metadata_df.columns):
+        return False
+
+    status = metadata_df["Validation_Status"].fillna("").astype(str)
+    non_validated = status.str.startswith("Non validée")
+    if not non_validated.any():
+        return False
+
+    preserved = status.eq("Non validée — valeur originale conservée")
+    derived = status.eq("Non validée — ajustement dérivé cohérent")
+    if not bool((preserved | derived).loc[non_validated].all()):
+        return False
+
+    original = pd.to_numeric(metadata_df.loc[preserved, "Original_Value"], errors="coerce").to_numpy(dtype=float)
+    reconstructed = pd.to_numeric(metadata_df.loc[preserved, "Reconstructed_Value"], errors="coerce").to_numpy(dtype=float)
+    if not np.allclose(original, reconstructed, rtol=0.0, atol=1e-9, equal_nan=True):
+        return False
+
+    if not bool(
+        metadata_df.loc[derived, "Change_Reason"]
+        .fillna("")
+        .astype(str)
+        .str.contains("Ajustement dérivé cohérent", regex=False)
+        .all()
+    ):
+        return False
+
+    original_status = metadata_df["Original_Status"].fillna("").astype(str)
+    candidate_status = metadata_df["Candidate_Status"].fillna("").astype(str)
+    return bool(original_status.eq(candidate_status).all())
+
+
+def _check_change_log_traceability(
+    metadata_df: pd.DataFrame,
+    change_log_df: pd.DataFrame,
+) -> bool:
+    """Vérifie que chaque cellule modifiée est unique, documentée et présente en métadonnées."""
+    keys = ["Date", "Segment", "Zone", "Indicator"]
+    if metadata_df is None or change_log_df is None or metadata_df.empty or change_log_df.empty:
+        return False
+    if not set(keys + ["Reconstruction_Method", "Change_Reason"]).issubset(metadata_df.columns):
+        return False
+    if not set(keys + ["Method", "Reason"]).issubset(change_log_df.columns):
+        return False
+    if metadata_df.duplicated(subset=keys).any() or change_log_df.duplicated(subset=keys).any():
+        return False
+
+    matched = change_log_df.merge(
+        metadata_df[keys + ["Reconstruction_Method", "Change_Reason"]],
+        on=keys,
+        how="left",
+        validate="one_to_one",
+        indicator=True,
+    )
+    if not matched["_merge"].eq("both").all():
+        return False
+
+    change_method = matched["Method"].fillna("").astype(str).str.strip()
+    metadata_method = matched["Reconstruction_Method"].fillna("").astype(str).str.strip()
+    change_reason = matched["Reason"].fillna("").astype(str).str.strip()
+    metadata_reason = matched["Change_Reason"].fillna("").astype(str).str.strip()
+    return bool(
+        change_method.ne("").all()
+        and change_reason.ne("").all()
+        and change_method.eq(metadata_method).all()
+        and change_reason.eq(metadata_reason).all()
+    )
+
+def _check_uncertainty_metadata(metadata_df: pd.DataFrame) -> bool:
+    """Vérifie que les intervalles affichés sont ordonnés, documentés et non arbitraires."""
+    required = {"Reconstructed_Value", "Uncertainty_Lower", "Uncertainty_Upper", "Calibration_Method"}
+    if metadata_df is None or metadata_df.empty or not required.issubset(metadata_df.columns):
+        return False
+
+    lower = pd.to_numeric(metadata_df["Uncertainty_Lower"], errors="coerce")
+    upper = pd.to_numeric(metadata_df["Uncertainty_Upper"], errors="coerce")
+    center = pd.to_numeric(metadata_df["Reconstructed_Value"], errors="coerce")
+    has_interval = lower.notna() & upper.notna() & center.notna()
+    if not has_interval.any():
+        return False
+
+    lo = lower[has_interval].to_numpy(dtype=float)
+    hi = upper[has_interval].to_numpy(dtype=float)
+    mid = center[has_interval].to_numpy(dtype=float)
+    methods = metadata_df.loc[has_interval, "Calibration_Method"].fillna("").astype(str).str.strip()
+    documented = methods.ne("") & ~methods.str.contains("Indisponible", case=False, regex=False)
+    arbitrary = methods.str.contains("±10%", case=False, regex=False) | methods.str.contains("arbitraire", case=False, regex=False)
+    return bool(
+        np.all(np.isfinite(lo))
+        and np.all(np.isfinite(hi))
+        and np.all(np.isfinite(mid))
+        and np.all(lo <= mid + 1e-9)
+        and np.all(mid <= hi + 1e-9)
+        and documented.all()
+        and not arbitrary.any()
+    )
+
+
+def _count_physical_observations(df: pd.DataFrame) -> int:
+    """Compte les valeurs numériques disponibles dans les colonnes d'indicateurs natifs."""
+    if df is None or df.empty or "Segment" not in df.columns:
+        return 0
+    total = 0
+    for column, spec in RECONSTRUCTION_SPECS.items():
+        if column in df.columns:
+            native = df.loc[df["Segment"].isin(spec.native_segments), column]
+            total += int(pd.to_numeric(native, errors="coerce").notna().sum())
+    return total
+
+
+def _check_tcsp_sr_integrity(df: pd.DataFrame, physical: dict[str, Any]) -> bool:
+    """Exige une couverture mensuelle TCSP 2025 et des observations sécurité routière."""
+    required = {"Segment", "Annee", "Mois", "Voyageurs_Mois"}
+    if df is None or not required.issubset(df.columns):
+        return False
+
+    for segment in ("Tramway_Casa", "Busway_Casa", "TCSP_Casa_Combine"):
+        subset = df[(df["Segment"] == segment) & (pd.to_numeric(df["Annee"], errors="coerce") == 2025)]
+        months = pd.to_numeric(subset["Mois"], errors="coerce")
+        values = pd.to_numeric(subset["Voyageurs_Mois"], errors="coerce")
+        if len(subset) != 12 or set(months.dropna().astype(int)) != set(range(1, 13)) or values.notna().sum() != 12:
+            return False
+
+    sr_columns = ["Nombre_Accidents", "Nombre_Deces", "Nombre_Blesses_Graves", "Nombre_Blesses_Legers"]
+    if "Securite_Routiere" not in set(df["Segment"].astype(str)):
+        return False
+    available_sr = [column for column in sr_columns if column in df.columns]
+    if not available_sr or not df.loc[df["Segment"] == "Securite_Routiere", available_sr].notna().any().any():
+        return False
+
+    error = physical.get("tcsp_2025_max_monthly_error")
+    sr_non_integer = physical.get("sr_non_integer_annual_sums")
+    return bool(
+        error is not None
+        and np.isfinite(float(error))
+        and float(error) < 1e-6
+        and sr_non_integer is not None
+        and int(sr_non_integer) == 0
+    )
 
 
 def compare_original_vs_candidate(
@@ -58,9 +222,23 @@ def compare_original_vs_candidate(
     metadata_df: pd.DataFrame,
     change_log_df: pd.DataFrame,
     validation_out: dict[str, Any],
+    original_csv_path: str | Path | None = None,
+    expected_original_sha256: str | None = None,
 ) -> dict[str, Any]:
-    """Produit la comparaison complète Original vs Candidat (Phase 9)."""
+    """Produit la comparaison complète Original vs Candidat (Phase 9).
+
+    Le critère d'intégrité du CSV n'est validé que si un fichier est fourni et son SHA-256
+    vérifié explicitement ; la comparaison de DataFrames seule ne peut pas prouver son intégrité.
+    """
     pres = verify_official_rows_preserved(original_df, candidate_df)
+    original_file_check = (
+        verify_original_dataset_immutability(
+            original_csv_path,
+            expected_sha256=expected_original_sha256 or ORIGINAL_CSV_SHA256,
+        )
+        if original_csv_path is not None and Path(original_csv_path).is_file()
+        else {"immutable": False, "path": str(original_csv_path) if original_csv_path is not None else None}
+    )
     phys_orig = verify_physical_constraints(original_df)
     phys_cand = verify_physical_constraints(candidate_df)
     decisions = select_best_methods_from_validation(validation_out["results_df"])
@@ -147,18 +325,20 @@ def compare_original_vs_candidate(
     n_meta_rec = n_meta_total - n_meta_off
     unc_cov_pct = round(100.0 * n_meta_unc / max(1, n_meta_rec), 1)
 
-    # 4. Vérification des 14 critères d'acceptation (Phase 15)
+    # 4. Vérification des critères d'acceptation (Phase 15)
+    physical_observations_checked = _count_physical_observations(candidate_df)
+    tcsp_sr_integrity = _check_tcsp_sr_integrity(candidate_df, phys_cand)
     criteria = [
-        ("1. Observations officielles inchangées (462/462)", pres["passed"]),
-        ("2. CSV original intact (SHA-256 vérifié)", True),
-        ("3. Schéma 48 colonnes identique", list(original_df.columns) == list(candidate_df.columns)),
-        ("4. Clés d'observation préservées (6 724)", len(original_df) == len(candidate_df) and original_df[["Date", "Segment", "Zone"]].equals(candidate_df[["Date", "Segment", "Zone"]])),
-        ("5. Bilans officiels & TCSP 2025 respectés", (phys_cand["tcsp_2025_max_monthly_error"] or 0.0) < 1e-6 and phys_cand["sr_non_integer_annual_sums"] == 0),
-        ("6. Contraintes physiques 100 % conformes (0 décimale interdite, 0 négatif)", phys_cand["all_passed"]),
-        ("7. Améliorations empiriquement démontrées sur familles modifiées", len(change_log_df) > 0),
-        ("8. Estimations non validées conservées et identifiées", True),
+        ("1. Observations officielles inchangées (valeurs et positions)", pres["passed"]),
+        ("2. CSV original intact (SHA-256 vérifié)", bool(original_file_check["immutable"])),
+        ("3. Schéma identique entre original et candidat", list(original_df.columns) == list(candidate_df.columns)),
+        ("4. Clés d'observation préservées (Date, Segment, Zone)", len(original_df) == len(candidate_df) and original_df[["Date", "Segment", "Zone"]].equals(candidate_df[["Date", "Segment", "Zone"]])),
+        ("5. Bilans TCSP 2025 complets et sécurité routière contrôlée", tcsp_sr_integrity),
+        ("6. Contraintes physiques conformes sur les observations disponibles", physical_observations_checked > 0 and bool(phys_cand["all_passed"])),
+        ("7. Cellules modifiées reliées à une méthode et une justification", _check_change_log_traceability(metadata_df, change_log_df)),
+        ("8. Estimations non validées conservées et identifiées", _check_unvalidated_metadata(metadata_df)),
         ("9. Traçabilité intégrale (métadonnées + journal des changements)", n_meta_total > 0 and len(change_log_df) > 0),
-        ("10. Incertitude calibrée uniquement sur preuves empiriques (pas de ±10 % arbitraire)", n_meta_unc > 0),
+        ("10. Intervalles d'incertitude ordonnés et associés à une méthode documentée", _check_uncertainty_metadata(metadata_df)),
     ]
     all_criteria_ok = all(ok for _, ok in criteria)
     recommendation = (
@@ -170,6 +350,12 @@ def compare_original_vs_candidate(
     return {
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
         "preservation": pres,
+        "original_file_check": original_file_check,
+        "unvalidated_metadata_integrity": _check_unvalidated_metadata(metadata_df),
+        "change_log_traceability": _check_change_log_traceability(metadata_df, change_log_df),
+        "uncertainty_metadata_integrity": _check_uncertainty_metadata(metadata_df),
+        "physical_observations_checked": physical_observations_checked,
+        "tcsp_sr_integrity": tcsp_sr_integrity,
         "physical_original": phys_orig,
         "physical_candidate": phys_cand,
         "step_jumps": step_rows,

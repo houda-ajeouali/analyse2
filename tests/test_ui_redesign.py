@@ -18,7 +18,7 @@ from ui.chart_theme import (
 from ui.data_context import DATA_FILE, OFFICIAL_SOURCES_RECORDS, load_mobility_dataset
 from ui.filters import apply_global_filters, get_period_presets
 from ui.navigation import ACTIVE_PAGES, get_page_spec_by_url
-from ui.theme import COLORS, MODE_COLORS, STYLES_PATH
+from ui.theme import COLORS, MODE_COLORS, STATUS_COLORS, STYLES_PATH
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -58,12 +58,17 @@ def test_navigation_structure_and_no_empty_future_pages() -> None:
 def test_design_system_tokens_and_stylesheet_exist() -> None:
     assert STYLES_PATH.exists()
     css = STYLES_PATH.read_text(encoding="utf-8")
-    for token_hex in ["#132F3E", "#1B4154", "#0F766E", "#C97A1D", "#F4F7F6", "#FFFFFF", "#C2553E", "#2E8B57"]:
+    for token_hex in ["#132F3E", "#1B4154", "#246A83", "#48A6A6", "#D69E36", "#6B7FA3", "#9A789A", "#F4F7F6", "#FFFFFF", "#C2553E", "#2E8B57"]:
         assert token_hex in css
     for bp in ["@media (max-width: 1366px)", "@media (max-width: 768px)", "@media (max-width: 480px)"]:
         assert bp in css
     assert COLORS["navy"] == "#132F3E"
-    assert COLORS["teal"] == "#0F766E"
+    assert COLORS["teal"] == "#246A83"
+    assert COLORS["amber"] == "#D69E36"
+    assert COLORS["steel"] == "#6B7FA3"
+    assert COLORS["plum"] == "#9A789A"
+    assert STATUS_COLORS["Réelle officielle"] == "#246A83"
+    assert STATUS_COLORS["Interpolée (intercensitaire / série)"] == "#D69E36"
     assert len(MODE_COLORS) == 16
 
 

@@ -14,7 +14,7 @@ Plateforme complète d'**intelligence territoriale**, de **Business Intelligence
 
 Première région économique et démographique du Maroc (9 préfectures et provinces, 31–32 % du PIB national), **Casablanca–Settat** connaît une transformation profonde de ses mobilités : déploiement du Tramway (T1–T4) et du Busway (BW1–BW2), corridor ferroviaire TNR Casa–Berrechid–Settat, pression autoroutière A3–A31, croissance du parc automobile et enjeux de sécurité routière.
 
-**Mobility Insights** consolide **6 724 observations mensuelles** couvrant **16 segments** et **48 variables** issues de **18 sources officielles** afin de fournir :
+**Mobility Insights** consolide **6 724 observations mensuelles** couvrant **16 segments** et **48 variables**, référencées à **18 sources documentaires**. La plage globale 1960–2026 est une enveloppe de dates : la couverture réelle est propre à chaque segment et peut comporter des lacunes. Attention : le registre actuel ne contient pas les pièces primaires archivées pour ces 18 séries tabulaires ; les statuts « officiel » du dataset décrivent leur classification interne et ne valent pas, à eux seuls, vérification indépendante de la source. Voir [l'audit de traçabilité](reports/DATA_PROVENANCE_AUDIT.md). La plateforme fournit :
 
 1. Un **pilotage stratégique multimodal** sans double comptage ni mélange d'unités.
 2. Une **cartographie SIG interactive vérifiée** (12 couches OpenStreetMap, 220 stations/gares, 1 924,7 km de réseaux, analyses spatiales métriques UTM 29N).
@@ -82,8 +82,8 @@ flowchart TD
 ## Installation et exécution locale
 
 ```powershell
-git clone https://github.com/Zakaria-codes/analyse.git
-cd analyse
+git clone https://github.com/houda-ajeouali/analyse2.git
+cd analyse2
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
@@ -103,11 +103,11 @@ python -m streamlit run app.py
 ```bash
 python -m pytest tests/ -v
 ```
-Résultat vérifié : **67 passed, 0 failed, 0 skipped** en `12,15 s` (détails dans [reports/TEST_RESULTS.md](reports/TEST_RESULTS.md) et `tests/test_reconstruction.py`).
+Dernière exécution complète rapportée localement le **21/12/2026** : **217 passed, 0 failed, 25 warnings**, couverture **67 %**, en `163,62 s`. Les avertissements restent à classifier ; aucun succès GitHub Actions n'est revendiqué pour ce commit. Consulter [reports/TEST_RESULTS.md](reports/TEST_RESULTS.md) pour le détail et la distinction entre résultats historiques et validation récente.
 
 ### Déploiement sur Streamlit Community Cloud (sans Docker)
 
-L'application est conçue pour un déploiement natif Python/Streamlit directement connecté au dépôt GitHub `https://github.com/Zakaria-codes/analyse` (point d'entrée `app.py`, dépendances dans `requirements.txt`, aucun secret requis).
+L'application est conçue pour un déploiement natif Python/Streamlit directement connecté au dépôt GitHub du fork `https://github.com/houda-ajeouali/analyse2` (point d'entrée `app.py`, dépendances dans `requirements.txt`, aucun secret requis).
 
 Guide complet (environnement virtuel, Streamlit Community Cloud & dépannage) : [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
@@ -115,16 +115,16 @@ Guide complet (environnement virtuel, Streamlit Community Cloud & dépannage) : 
 
 ## Résultats clés & limites scientifiques
 
-- **Fiabilité transparente** : **93,13 %** (`6 262 / 6 724`) des observations mensuelles sont mixtes (`48,36 %`), interpolées (`42,47 %`) ou estimées (`2,29 %`), contre **6,87 %** (`462 / 6 724`) d'observations directes ou calculées sur réel (`IPC HCP`, `Postes permanents`, `Bus_Casa` partiel, `Sécurité routière` partielle). Cette limite est affichée explicitement sur chaque module.
+- **Fiabilité des valeurs et traçabilité des sources** : **93,13 %** (`6 262 / 6 724`) des observations sont mixtes (`48,36 %`), interpolées (`42,47 %`) ou estimées (`2,29 %`) ; **6,87 %** (`462 / 6 724`) sont classées dans le dataset comme réelles officielles ou calculées sur données réelles. Cette classification interne ne signifie pas que les documents primaires sont archivés : le registre indique actuellement l'absence de pièce primaire pour les 18 sources tabulaires. Cette distinction est détaillée dans [l'audit de traçabilité](reports/DATA_PROVENANCE_AUDIT.md).
 - **Consolidation scientifique sélective v1.1.0** ([docs/HISTORICAL_RECONSTRUCTION_METHODOLOGY.md](docs/HISTORICAL_RECONSTRUCTION_METHODOLOGY.md), [reports/FINAL_DATASET_VALIDATION.md](reports/FINAL_DATASET_VALIDATION.md)) : un banc de **106 expériences empiriques** sur les 5 séries officielles (`Kalman RTS`, `Denton–Cholette`, `Chow–Lin`, `PCHIP`, `Linéaire`) a permis de consolider un **jeu de données unique de production** (`mobilite_casa_settat_final.csv`, SHA-256 `af24a1f1...`) avec authenticité **strictement inchangée à 6,87 %** (`462/462` observations officielles bit-à-bit identiques à l'archive v1.0.0), **0 comptage décimal interdit** (vs `1 490`), **0 écart TCSP 2025** (vs `520`), **0 modification non validée de saturation** (`209` rejetées), **15 929 cellules tracées** et **3 615 intervalles d'incertitude calibrés**.
 - **Évaluation prédictive honnête v1.1.0** ([reports/MODEL_EVALUATION.md](reports/MODEL_EVALUATION.md), [reports/FORECASTING_RELIABILITY_COMPARISON.md](reports/FORECASTING_RELIABILITY_COMPARISON.md)) : sur `IPC Transport Casablanca (100 % officiel)`, `Test MASE = 0,901` (`sMAPE = 3,7 %`) ; grâce à l'alignement fin d'année du backtesting, la calibration pré-test hybride et la parcimonie sur séries reconstruites, `Tramway` passe de `MASE 2,798 → 1,488` (`IC 95 % : 100 %`), `A3–A31` relève `IC 95 %` de `8,3 % → 91,7 %` et `Bus_Casa` atteint `MASE = 0,235` (`IC 95 % : 100 %`).
 - **Limites SIG** : les couches OpenStreetMap représentent le réseau actuel (non les tracés historiques année par année) et les tampons 400–800 m mesurent des distances euclidiennes à vol d'oiseau.
 
 ---
 
-## Sources officielles (18 références)
+## Référentiel de sources (18 références documentaires)
 
-HCP (RGPH 1960–2024, IPC Base 2017 2017–2026), Casa Transports / RATP Dev Casablanca, ONCF / AMMC, Autoroutes du Maroc (ADM), NARSA / METL / DRET, MEE / DGR (Recensement circulation & Postes permanents), MTL, Gendarmerie Royale, Wilaya / Ministère de l'Intérieur, M'dina Bus / Casabus Alsa / RATC / ECI Al Baida, OpenStreetMap / Geofabrik (ODbL).
+HCP (RGPH, IPC Base 2017), Casa Transports / RATP Dev Casablanca, ONCF / AMMC, Autoroutes du Maroc (ADM), NARSA / METL / DRET, MEE / DGR, MTL, Gendarmerie Royale, Wilaya / Ministère de l'Intérieur, M'dina Bus / Casabus Alsa / RATC / ECI Al Baida. Les données géographiques OSM/Geofabrik disposent d'un extrait local documenté séparément. Pour les séries tabulaires, les références sont recensées mais les artefacts primaires ne sont pas encore joints au dépôt.
 
 ---
 
@@ -158,3 +158,9 @@ HCP (RGPH 1960–2024, IPC Base 2017 2017–2026), Casa Transports / RATP Dev Ca
 ## Contexte académique & licence
 
 Projet académique de Data Engineering, Data Science et Business Intelligence dédié à l'analyse de la mobilité urbaine et territoriale dans la région Casablanca–Settat. Les données géographiques OpenStreetMap sont soumises à la licence **ODbL 1.0** (`© OpenStreetMap contributors`). Le code source est distribué sous licence **MIT** (à usage académique et démonstratif).
+
+---
+
+## Audit final de complétion
+
+Un état de livraison fondé sur les preuves disponibles, les limites de provenance, les tests rapportés et les validations encore nécessaires est disponible dans le [rapport d'audit de complétion](reports/PROJECT_COMPLETION_AUDIT.md). Ce rapport distingue explicitement les résultats exécutés localement des validations CI distantes non confirmées.

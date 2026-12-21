@@ -1,3 +1,10 @@
+# Mise à jour QA — 21 décembre 2026
+
+> Dernière exécution complète rapportée localement le 21/12/2026, après régénération des métadonnées : **217 passed, 0 failed, 25 warnings**, couverture globale **67 %**, durée **163,62 s**. Les 25 avertissements restent à classifier à partir du détail `pytest -ra` ; ils ne sont pas assimilés à des échecs. Aucun résultat GitHub Actions n'est revendiqué : aucune exécution `push` n'a été retournée pour le commit audité.
+
+Les deux nouveaux tests ajoutés vérifient les ancres RGPH 2014/2024 contre les tableaux HCP et empêchent les lacunes de 48/60 mois d'être présentées comme directement validées.
+
+---
 # Résultats de la Suite de Tests Automatisés — Mobility Insights v1.1.0
 
 > **Commande exécutée :** `python -m pytest tests/ -v`  

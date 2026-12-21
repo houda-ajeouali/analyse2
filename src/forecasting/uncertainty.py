@@ -2,8 +2,8 @@
 Quantification de l'incertitude prédictive et sensibilité aux données reconstruites.
 
 Calcule :
-  - Intervalles de prévision à 80 % et 95 % calibrés sur résidus hors échantillon / en échantillon
-    avec élargissement dépendant de l'horizon h
+  - Intervalles heuristiques à 80 % et 95 % construits à partir d'une échelle résiduelle
+    pré-test et d'un élargissement dépendant de l'horizon h (couverture non garantie)
   - Couverture empirique des intervalles de prévision (PICP 80 % et PICP 95 %)
   - Analyse de sensibilité aux modes de fiabilité (Officiel seul vs Mixte vs Complet).
 """
@@ -29,13 +29,15 @@ def estimate_residual_scale(
     gamma: float = 0.45,
 ) -> float:
     """
-    Estime l'échelle d'erreur de prévision à 1 pas STRICTEMENT pré-test en combinant :
-      - Les résidus hors échantillon du backtesting rolling-origin
-      - Les résidus multi-pas de la fenêtre de Validation (normalisés par `h ** gamma`)
-      - Un garde-fou empirique (quantiles conformes / RMS) évitant l'effondrement des intervalles
-        lorsqu'un modèle sur-ajuste un profil saisonnier synthétique.
-    Ne consulte jamais le jeu de Test final.
+    Estime une échelle résiduelle heuristique pré-test en combinant des résidus de
+    backtesting, de validation et d'ajustement. Ce calcul n'est PAS une calibration
+    conformelle : les résidus de validation peuvent avoir servi au tuning des hyperparamètres,
+    et les hypothèses de normalité / indépendance ne sont pas vérifiées ici.
+    Le jeu de Test final n'est jamais consulté.
     """
+    if not np.isfinite(gamma) or gamma <= 0:
+        raise ValueError("gamma doit être un réel fini strictement positif.")
+
     scales: list[float] = []
 
     if backtest_residuals is not None and len(backtest_residuals) >= 6:
@@ -86,6 +88,11 @@ def compute_interval_width_pct(
     pf = np.asarray(point_forecast, dtype=float)
     lo = np.asarray(lower, dtype=float)
     hi = np.asarray(upper, dtype=float)
+    if pf.ndim != 1 or lo.ndim != 1 or hi.ndim != 1 or not (pf.shape == lo.shape == hi.shape):
+        raise ValueError("Prévision et bornes d'intervalle doivent être des vecteurs 1D de même longueur.")
+    valid_bounds = np.isfinite(lo) & np.isfinite(hi)
+    if np.any(lo[valid_bounds] > hi[valid_bounds]):
+        raise ValueError("Chaque borne inférieure doit être inférieure ou égale à la borne supérieure.")
     mask = np.isfinite(pf) & np.isfinite(lo) & np.isfinite(hi) & (np.abs(pf) > 1e-6)
     if int(mask.sum()) == 0:
         return None
@@ -103,6 +110,10 @@ def compute_prediction_intervals(
     proportionnelle à l'horizon h (`h ** gamma`).
     """
     preds = np.asarray(point_forecast, dtype=float)
+    if preds.ndim != 1 or not np.isfinite(preds).all():
+        raise ValueError("point_forecast doit être un vecteur 1D de valeurs toutes finies.")
+    if not np.isfinite(sigma_1) or sigma_1 < 0:
+        raise ValueError("sigma_1 doit être un réel fini positif ou nul.")
     h_idx = np.arange(1, len(preds) + 1, dtype=float)
 
     # Exposant d'élargissement d'incertitude adapté à la famille de modèle
@@ -129,7 +140,7 @@ def compute_prediction_intervals(
         "lower_95": lo_95,
         "upper_95": hi_95,
         "sigma_h": sigmas_h,
-        "calibration_basis": f"Heuristique pré-test (σ₁ · h^{gamma:.2f}) — ne propage pas l'erreur de reconstruction",
+        "calibration_basis": f"Intervalle heuristique pré-test (σ₁ · h^{gamma:.2f}) — couverture nominale non garantie ; erreur de reconstruction non propagée",
     }
 
 
@@ -142,6 +153,11 @@ def compute_interval_coverage(
     yt = np.asarray(y_true, dtype=float)
     lo = np.asarray(lower, dtype=float)
     hi = np.asarray(upper, dtype=float)
+    if yt.ndim != 1 or lo.ndim != 1 or hi.ndim != 1 or not (yt.shape == lo.shape == hi.shape):
+        raise ValueError("Valeurs réelles et bornes doivent être des vecteurs 1D de même longueur.")
+    valid_bounds = np.isfinite(lo) & np.isfinite(hi)
+    if np.any(lo[valid_bounds] > hi[valid_bounds]):
+        raise ValueError("Chaque borne inférieure doit être inférieure ou égale à la borne supérieure.")
     mask = np.isfinite(yt) & np.isfinite(lo) & np.isfinite(hi)
     if int(mask.sum()) == 0:
         return None

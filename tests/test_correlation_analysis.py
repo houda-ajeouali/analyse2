@@ -86,3 +86,33 @@ def test_fdr_multiple_testing_and_real_panel_alignment() -> None:
     # Vérifier que p_fdr >= p_raw pour les tests valides
     valid = ranked.dropna(subset=["p-value brute", "p-value FDR (BH)"])
     assert (valid["p-value FDR (BH)"] >= valid["p-value brute"] - 1e-12).all()
+
+
+def test_fdr_does_not_label_iid_invalid_correlations_as_significant() -> None:
+    rng = np.random.default_rng(20261221)
+    n = 72
+    dates = pd.date_range("2018-01-01", periods=n, freq="MS")
+    innovations_x = rng.normal(0.0, 1.0, n)
+    innovations_y = 0.8 * innovations_x + rng.normal(0.0, 0.3, n)
+    x = np.cumsum(innovations_x)
+    y = np.cumsum(innovations_y)
+
+    panel = pd.DataFrame(
+        {
+            "_date": dates,
+            "monthly_passengers": x,
+            "ipc_transport": y,
+        }
+    )
+    result = compute_correlation_matrix(
+        panel,
+        ["monthly_passengers", "ipc_transport"],
+        method="pearson",
+        apply_fdr=True,
+    )
+    pair = result["ranked_pairs"].iloc[0]
+
+    assert pair["p-value brute"] < 0.05
+    assert not pair["p-value iid exploitable"]
+    assert pd.isna(pair["p-value FDR (BH)"])
+    assert pair["Significatif (FDR)"] == "Non testable (hypothèses iid)"

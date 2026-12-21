@@ -156,3 +156,21 @@ Toutes les expériences ci-dessous reposent **exclusivement sur les observations
 | **Indices économiques (`IPC_Transport`, `IPC_Carburants`)** | 232 mois officiels (Casablanca & Settat) | **100 % officiel (non modifié)** — non transférable à la demande de mobilité | Une méthode performante sur l'IPC ne garantit pas sa validité sur la fréquentation TC ou les accidents. |
 | **Immatriculations (`Immatriculations_Nouvelles`)** | Aucun mois officiel direct dans le CSV | **Transférée / faiblement validée** (bilan annuel NARSA contraint) | Aucune validation mensuelle directe disponible : seules les contraintes annuelles et la continuité interannuelle (Denton-Cholette) sont garanties. |
 | **Tarifs, infrastructures, opérationnels (`Tarif_Moyen_MAD`, `Temps_Trajet`, `Frequence`, `Recettes`, `Parc_Auto`, `PIB_Regional_MDH`)** | Paliers discrets / constants | **Non validé — conservé à l'identique** | Aucune variabilité mensuelle artificielle n'est fabriquée. |
+
+---
+
+## 6. Limites explicites des lacunes longues et des ancres RGPH
+
+Le banc empirique publié ci-dessus masque des lacunes intérieures jusqu'à **24 mois**. Il ne constitue donc pas une validation directe des reconstructions plus longues suivantes :
+
+| Série | Lacune de production | Horizon du banc de référence | Statut à afficher |
+| --- | ---: | ---: | --- |
+| Bus_Casa, Grand Casablanca (2014–2018) | 60 mois | 12 mois | Validation extrapolée — transfert du banc Bus officiel, pas une validation directe sur 60 mois. |
+| Sécurité routière, Grand Casablanca (2008–2011) | 48 mois | 6 mois | Validation extrapolée — transfert du banc officiel, pas une validation directe sur 48 mois. |
+
+Les intervalles issus de la variance a posteriori de Kalman sur ces longues lacunes ne doivent pas être interprétés comme une couverture empirique démontrée sur 48 ou 60 mois. Le pipeline force désormais le statut extrapolé lorsque la lacune dépasse l'horizon du banc associé. Le fichier de métadonnées existant doit être régénéré avec scripts/regenerate_reconstruction_metadata.py.
+
+### Ancres démographiques indépendamment contrôlées
+
+Les neuf valeurs provinciales Population_Totale au mois du recensement (2014-09 et 2024-09) sont comparées aux tableaux détaillés du HCP. Les sommes contrôlées sont respectivement **6 861 739** et **7 688 967** habitants. Le tableau national détaillé RGPH 2024 concorde avec le CSV ; une page régionale HCP affiche séparément **7 866 967**, soit un écart de 178 000. Ce conflit de publication est documenté et doit être clarifié avec le HCP avant toute correction de valeur.
+

@@ -686,8 +686,23 @@ def fit_and_forecast(
     allow_non_negative: bool = True,
 ) -> ModelForecastResult:
     """Entraîne un modèle identifié par `model_key` et génère `horizon` prévisions futures."""
+    if frequency not in ("MS", "YS"):
+        raise ValueError("frequency doit être 'MS' (mensuelle) ou 'YS' (annuelle).")
+    if not isinstance(horizon, (int, np.integer)) or horizon < 1:
+        raise ValueError("horizon doit être un entier strictement positif.")
     y = np.asarray(values, dtype=float)
-    dt = pd.to_datetime(dates).reset_index(drop=True)
+    if y.ndim != 1 or len(y) < 2:
+        raise ValueError("values doit être un vecteur 1D contenant au moins deux observations.")
+    if not np.isfinite(y).all():
+        raise ValueError("values doit contenir uniquement des valeurs finies.")
+    dt = pd.Series(pd.to_datetime(dates, errors="coerce")).reset_index(drop=True)
+    if len(dt) != len(y):
+        raise ValueError(f"Longueurs incompatibles : len(dates)={len(dt)} et len(values)={len(y)}.")
+    if dt.isna().any() or dt.duplicated().any() or not dt.is_monotonic_increasing:
+        raise ValueError("dates doit contenir des dates valides, uniques et strictement croissantes.")
+    periods = pd.PeriodIndex(dt, freq="M" if frequency == "MS" else "Y")
+    if len(periods) > 1 and not np.all(np.diff(periods.asi8) == 1):
+        raise ValueError("dates doit former une série régulière sans lacune.")
     last_dt = pd.Timestamp(dt.iloc[-1])
     freq_offset = pd.DateOffset(months=1) if frequency == "MS" else pd.DateOffset(years=1)
     future_dates = pd.DatetimeIndex([last_dt + freq_offset * (h + 1) for h in range(horizon)])

@@ -712,6 +712,7 @@ def compute_correlation_matrix(
                     "IC 95 % bas": round(raw["ci_low"], 3) if raw["ci_low"] is not None else None,
                     "IC 95 % haut": round(raw["ci_high"], 3) if raw["ci_high"] is not None else None,
                     "p-value brute": raw["p_value"],
+                    "p-value iid exploitable": bool(raw.get("p_value_valid", False)),
                     "r (différencié)": round(det["r"], 4) if det["r"] is not None else None,
                     "Risque tendance fallacieuse": "Oui" if cmp_res["spurious_trend_risk"] else "Non",
                     "Dépendance mécanique": "Oui" if compat.mechanical_dependency else "Non",
@@ -721,9 +722,13 @@ def compute_correlation_matrix(
 
     ranked = pd.DataFrame(pair_rows)
     if not ranked.empty:
-        valid_p = ranked["p-value brute"].notna()
+        valid_p = ranked["p-value brute"].notna() & ranked["p-value iid exploitable"]
         ranked["p-value FDR (BH)"] = np.nan
-        ranked["Significatif (FDR)"] = "Non testable"
+        ranked["Significatif (FDR)"] = np.where(
+            ranked["p-value brute"].notna() & ~ranked["p-value iid exploitable"],
+            "Non testable (hypothèses iid)",
+            "Non testable",
+        )
         if apply_fdr and int(valid_p.sum()) >= 1:
             reject, p_adj, _, _ = multipletests(
                 ranked.loc[valid_p, "p-value brute"].to_numpy(dtype=float),
@@ -731,12 +736,7 @@ def compute_correlation_matrix(
                 method="fdr_bh",
             )
             ranked.loc[valid_p, "p-value FDR (BH)"] = p_adj
-            if is_reconstructed:
-                ranked.loc[valid_p, "Significatif (FDR)"] = [
-                    "Indicatif (données reconstruites)" if rj else "Non" for rj in reject
-                ]
-            else:
-                ranked.loc[valid_p, "Significatif (FDR)"] = ["Oui" if rj else "Non" for rj in reject]
+            ranked.loc[valid_p, "Significatif (FDR)"] = ["Oui" if rj else "Non" for rj in reject]
         ranked["_abs_r"] = ranked["r (brut)"].abs().fillna(-1.0)
         ranked = ranked.sort_values("_abs_r", ascending=False).drop(columns=["_abs_r"]).reset_index(drop=True)
 

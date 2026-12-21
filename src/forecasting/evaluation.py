@@ -7,8 +7,12 @@ et couverture empirique des intervalles de prévision à 80 % et 95 % (PICP).
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 import pandas as pd
+from scipy.stats import jarque_bera
+from statsmodels.stats.diagnostic import acorr_ljungbox, het_arch
 
 from src.forecasting.uncertainty import compute_interval_coverage
 
@@ -95,10 +99,9 @@ def select_best_model(
     reconstructed_pct: float = 0.0,
 ) -> tuple[str, str]:
     """
-    Sélectionne automatiquement le meilleur modèle sur la base stricte des performances
-    de validation et de la stabilité en backtesting (jamais sur le jeu Test final),
-    avec principe de parcimonie renforcé lorsque la série est majoritairement reconstruite
-    ou lorsque les modèles complexes ne battent pas la référence naïve en backtesting.
+    Sélectionne le modèle exclusivement sur la métrique de Validation, sans utiliser
+    les scores de Test ni les scores de backtesting. La parcimonie favorise une baseline
+    lorsque son score de Validation est proche de celui du meilleur modèle complexe.
     """
     if comparison_df is None or comparison_df.empty:
         return "naive", "Aucun modèle évalué ; repli sur la référence naïve."
@@ -110,19 +113,9 @@ def select_best_model(
         first_key = str(comparison_df["model_key"].iloc[0])
         return first_key, "Scores de validation indisponibles ; premier modèle éligible retenu."
 
-    # Score combiné pré-test : Validation + Backtesting glissant + pénalité d'instabilité
-    bt_std = work["Backtest std MASE"].fillna(0.0) if "Backtest std MASE" in work.columns else 0.0
-    if score_col == "Val MASE" and "Backtest MASE" in work.columns and work["Backtest MASE"].notna().any():
-        bt_mase = work["Backtest MASE"].fillna(work["Val MASE"])
-        work["_selection_score"] = 0.50 * work["Val MASE"].astype(float) + 0.50 * bt_mase.astype(float) + 0.15 * bt_std
-    else:
-        work["_selection_score"] = work[score_col].astype(float) + 0.15 * bt_std
-
-    # Pénalité pré-test en cas de sous-couverture sévère des intervalles sur la fenêtre Validation (jamais sur Test)
-    if "Val Couv. IC 80 %" in work.columns:
-        val_cov = work["Val Couv. IC 80 %"].fillna(80.0).astype(float)
-        under_cov_pen = np.where(val_cov < 50.0, 0.15 * (50.0 - val_cov) / 50.0, 0.0)
-        work["_selection_score"] = work["_selection_score"] + under_cov_pen
+    # Sélection du modèle fondée uniquement sur Validation.
+    # Le backtesting imbriqué reste un diagnostic de stabilité ; il n'entre pas dans la sélection.
+    work["_selection_score"] = pd.to_numeric(work[score_col], errors="coerce").astype(float)
 
     work = work.sort_values("_selection_score", ascending=True).reset_index(drop=True)
 
@@ -130,13 +123,8 @@ def select_best_model(
     best_key = str(top_row["model_key"])
     best_score = float(top_row["_selection_score"])
 
-    # Règle de parcimonie scientifique (100 % pré-test, sans jamais consulter le jeu Test) :
-    #   1. Si la série est majoritairement reconstruite (>= 50 %) ET qu'aucun modèle complexe
-    #      ne démontre un Backtest MASE < 1,0 (incapable de battre la référence naïve en backtesting),
-    #      privilégier systématiquement la meilleure baseline simple robuste.
-    #   2. Sinon, appliquer une marge de parcimonie de 15 % sur série reconstruite (2 % sur série officielle).
+    # Règle de parcimonie pré-test : marge de tolérance sur la métrique Validation uniquement.
     high_recon = reconstructed_pct >= 50.0
-    top_bt_mase = float(top_row["Backtest MASE"]) if ("Backtest MASE" in top_row and pd.notna(top_row["Backtest MASE"])) else 0.0
     parsimony_factor = 1.15 if high_recon else 1.02
 
     if best_key not in SIMPLE_BASELINES:
@@ -144,17 +132,12 @@ def select_best_model(
         if not simple_rows.empty:
             best_simple = simple_rows.iloc[0]
             simple_score = float(best_simple["_selection_score"])
-            no_complex_bt_skill = bool(high_recon and top_bt_mase >= 1.0)
-            if no_complex_bt_skill or (simple_score <= best_score * parsimony_factor):
+            if simple_score <= best_score * parsimony_factor:
                 best_key = str(best_simple["model_key"])
                 reason_ctx = (
-                    f"série à {reconstructed_pct:.1f} % reconstruite et Backtest MASE du meilleur modèle complexe = {top_bt_mase:.3f} ≥ 1,0"
-                    if no_complex_bt_skill
-                    else (
-                        f"série à {reconstructed_pct:.1f} % reconstruite (marge parcimonie 15 %)"
-                        if high_recon
-                        else "écart < 2 % en validation"
-                    )
+                    f"série à {reconstructed_pct:.1f} % reconstruite (marge parcimonie 15 %)"
+                    if high_recon
+                    else "écart < 2 % en validation"
                 )
                 rationale = (
                     f"« {best_simple['Modèle']} » retenu par principe de parcimonie ({reason_ctx}) : "
@@ -168,13 +151,73 @@ def select_best_model(
     if "Val MASE" in top_row and pd.notna(top_row["Val MASE"]):
         val_mase = float(top_row["Val MASE"])
         beats_naive = (
-            f" (MASE validation = {val_mase:.3f} < 1,0 : surpasse la référence naïve)"
+            f" (MASE validation = {val_mase:.3f} < 1,0 : erreur inférieure à l'échelle naïve d'entraînement)"
             if val_mase < 1.0
-            else f" (MASE validation = {val_mase:.3f} ≥ 1,0 : prévisibilité limitée sur cette série)"
+            else f" (MASE validation = {val_mase:.3f} ≥ 1,0 : ne bat pas l'échelle naïve d'entraînement)"
         )
     rationale = (
-        f"« {top_row['Modèle']} » sélectionné automatiquement sur la validation chronologique et la stabilité "
-        f"en backtesting ({score_col} = {top_row[score_col]:.3f}){beats_naive}. "
+        f"« {top_row['Modèle']} » sélectionné automatiquement sur la validation chronologique "
+        f"({score_col} = {top_row[score_col]:.3f}){beats_naive}. "
         "Le jeu de test final est resté strictement intact jusqu'à l'évaluation finale."
     )
     return best_key, rationale
+
+
+
+def compute_residual_diagnostics(residuals: np.ndarray | pd.Series) -> dict[str, Any]:
+    """
+    Diagnostics descriptifs des résidus hors échantillon :
+    Ljung–Box (autocorrélation), ARCH LM (hétéroscédasticité conditionnelle)
+    et Jarque–Bera (normalité). Ne constituent pas des preuves d'hypothèses.
+    """
+    arr = np.asarray(residuals, dtype=float)
+    if arr.ndim != 1:
+        raise ValueError("residuals doit être un vecteur 1D.")
+    arr = arr[np.isfinite(arr)]
+    n = int(len(arr))
+    result: dict[str, Any] = {
+        "n": n,
+        "mean_bias": None,
+        "std": None,
+        "ljung_box_lag": None,
+        "ljung_box_pvalue": None,
+        "arch_lag": None,
+        "arch_pvalue": None,
+        "jarque_bera_pvalue": None,
+        "status": "Effectif insuffisant pour les diagnostics résiduels (n < 12).",
+    }
+    if n < 12 or np.isclose(np.std(arr), 0.0):
+        return result
+
+    result["mean_bias"] = float(np.mean(arr))
+    result["std"] = float(np.std(arr, ddof=1))
+    lb_lag = min(10, max(1, n // 5), n - 1)
+    arch_lag = min(5, max(1, n // 5), n // 4)
+    try:
+        lb = acorr_ljungbox(arr, lags=[lb_lag], return_df=True)
+        result["ljung_box_lag"] = int(lb_lag)
+        result["ljung_box_pvalue"] = float(lb["lb_pvalue"].iloc[-1])
+    except Exception:
+        pass
+    try:
+        if n > arch_lag + 5:
+            arch = het_arch(arr, nlags=arch_lag)
+            result["arch_lag"] = int(arch_lag)
+            result["arch_pvalue"] = float(arch[1])
+    except Exception:
+        pass
+    try:
+        jb = jarque_bera(arr)
+        result["jarque_bera_pvalue"] = float(jb.pvalue)
+    except Exception:
+        pass
+
+    available = [
+        result[k] for k in ("ljung_box_pvalue", "arch_pvalue", "jarque_bera_pvalue")
+        if result[k] is not None and np.isfinite(result[k])
+    ]
+    result["status"] = (
+        "Diagnostics calculés à titre descriptif ; p-values sensibles au faible effectif et à la dépendance des folds."
+        if available else "Diagnostics non calculables sur cet échantillon."
+    )
+    return result

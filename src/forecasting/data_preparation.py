@@ -473,21 +473,40 @@ def prepare_forecast_series(
             else:
                 eligible_models.append(m_key)
 
-    # Éligibilité des projections annuelles jusqu'en 2030
+    # Éligibilité des projections annuelles jusqu'en 2030 : l'historique doit couvrir au moins
+    # autant de périodes que l'horizon extrapolé (en plus du minimum de données de base).
+    last_observed_date = pd.Timestamp(work_df["date"].max()) if not work_df.empty else pd.NaT
+    if frequency == "MS":
+        projection_horizon = (
+            (2030 - last_observed_date.year) * 12 + (12 - last_observed_date.month)
+            if pd.notna(last_observed_date) else 0
+        )
+        minimum_history = 36
+    else:
+        projection_horizon = max(0, 2030 - last_year)
+        minimum_history = 6
+
     if not is_eligible:
         proj_2030_ok = False
         proj_2030_reason = inelig_reason
     elif last_year < 2022:
         proj_2030_ok = False
         proj_2030_reason = f"Dernière observation trop ancienne ({last_year} < 2022) : extrapolation jusqu'en 2030 non justifiable scientifiquement."
-    elif (frequency == "MS" and n_obs < 36) or (frequency == "YS" and n_obs < 6):
+    elif projection_horizon <= 0:
         proj_2030_ok = False
-        proj_2030_reason = f"Historique trop court (n = {n_obs}) pour soutenir une projection pluriannuelle jusqu'en 2030."
+        proj_2030_reason = "La série atteint déjà ou dépasse décembre 2030 : aucune extrapolation future vers 2030 n'est nécessaire."
+    elif n_obs < minimum_history or n_obs < projection_horizon:
+        proj_2030_ok = False
+        proj_2030_reason = (
+            f"Historique insuffisant pour l'horizon jusqu'en 2030 : {n_obs} période(s) observée(s) "
+            f"pour {projection_horizon} période(s) à extrapoler (minimum de base : {minimum_history})."
+        )
     else:
         proj_2030_ok = True
         proj_2030_reason = (
-            f"Projection annuelle 2026–2030 calculable (historique jusqu'en {last_year}, n = {n_obs}), "
-            "à interpréter comme trajectoire tendancielle conditionnelle et non comme certitude."
+            f"Projection conditionnelle jusqu'en 2030 calculable (historique jusqu'en {last_year}, "
+            f"n = {n_obs}, horizon = {projection_horizon} période(s)). "
+            "L'horizon extrapolé ne dépasse pas la longueur de l'historique observé."
         )
 
     return PreparedForecastSeries(

@@ -244,7 +244,7 @@ def validate_mobility_dataframe(data: pd.DataFrame) -> tuple[pd.DataFrame, dict[
     raw_dates = data["Date"].astype(str).str.strip()
     parsed_ym = pd.to_datetime(raw_dates, format="%Y-%m", errors="coerce")
     if parsed_ym.isna().any():
-        parsed_ym = parsed_ym.fillna(pd.to_datetime(raw_dates, errors="coerce"))
+        parsed_ym = parsed_ym.fillna(pd.to_datetime(raw_dates, format="mixed", errors="coerce"))
     invalid_date_mask = parsed_ym.isna()
     report["quarantined_invalid_date"] = int(invalid_date_mask.sum())
     data["Date"] = parsed_ym

@@ -200,14 +200,45 @@ def generate_reconciled_trajectories(
     from src.reconstruction.reconciliation import reconcile_annual_flow, reconcile_calendar_weighted_tmja
 
     base = np.asarray(central_series, dtype=float)
-    yrs = np.asarray(years, dtype=int)
-    mos = np.asarray(months, dtype=int)
+    years_raw = np.asarray(years)
+    months_raw = np.asarray(months)
+    if base.ndim != 1 or years_raw.ndim != 1 or months_raw.ndim != 1:
+        raise ValueError("central_series, years et months doivent être des vecteurs 1D.")
+    if len(years_raw) != len(base) or len(months_raw) != len(base):
+        raise ValueError("central_series, years et months doivent avoir la même longueur.")
+    if not np.all(np.isfinite(base)):
+        raise ValueError("central_series doit contenir uniquement des valeurs finies.")
+    try:
+        years_numeric = years_raw.astype(float)
+        months_numeric = months_raw.astype(float)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("years et months doivent être numériques.") from exc
+    if (
+        not np.all(np.isfinite(years_numeric))
+        or not np.all(np.isfinite(months_numeric))
+        or not np.all(years_numeric == np.floor(years_numeric))
+        or not np.all((months_numeric >= 1) & (months_numeric <= 12) & (months_numeric == np.floor(months_numeric)))
+    ):
+        raise ValueError("years doit être entier et months doit être un entier entre 1 et 12.")
+    try:
+        trajectory_count = int(n_trajectories)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("n_trajectories doit être un entier strictement positif.") from exc
+    if trajectory_count < 1 or trajectory_count != n_trajectories:
+        raise ValueError("n_trajectories doit être un entier strictement positif.")
+    n_trajectories = trajectory_count
+    if constraint_type not in {"sum", "calendar_weighted_mean"}:
+        raise ValueError("constraint_type doit être 'sum' ou 'calendar_weighted_mean'.")
+    yrs = years_numeric.astype(int)
+    mos = months_numeric.astype(int)
     res = np.asarray(rel_residuals, dtype=float)
+    if res.ndim != 1:
+        raise ValueError("rel_residuals doit être un vecteur 1D.")
     res = res[np.isfinite(res)]
     T = len(base)
 
-    if len(res) < 4 or T == 0:
-        return np.tile(base, (n_trajectories, 1))
+    if T == 0:
+        return np.empty((n_trajectories, 0), dtype=float)
 
     rng = np.random.default_rng(seed)
     trajs = np.zeros((n_trajectories, T), dtype=float)
@@ -216,16 +247,21 @@ def generate_reconciled_trajectories(
     n_blk = int(np.ceil(T / bs))
 
     for k in range(n_trajectories):
-        starts = rng.integers(0, max_s, size=n_blk)
-        noise = np.concatenate([res[s : s + bs] for s in starts])[:T]
-        # Limiter la perturbation aux bornes plausibles [-0.5, +0.5]
-        noise = np.clip(noise, -0.5, 0.5)
-        sim = np.maximum(0.0, base * (1.0 - noise))
+        if len(res) < 4:
+            # Sans assez de résidus, conserver la trajectoire centrale mais appliquer
+            # tout de même les contraintes annuelles vérifiables ci-dessous.
+            sim = base.copy()
+        else:
+            starts = rng.integers(0, max_s, size=n_blk)
+            noise = np.concatenate([res[s : s + bs] for s in starts])[:T]
+            # Limiter la perturbation aux bornes plausibles [-0.5, +0.5]
+            noise = np.clip(noise, -0.5, 0.5)
+            sim = np.maximum(0.0, base * (1.0 - noise))
 
         if annual_targets:
             for yr, tgt in annual_targets.items():
                 idx = np.where(yrs == int(yr))[0]
-                if len(idx) == 12 and np.isfinite(tgt):
+                if len(idx) == 12 and np.array_equal(np.sort(mos[idx]), np.arange(1, 13)) and np.isfinite(tgt):
                     if constraint_type == "sum":
                         sim[idx] = reconcile_annual_flow(sim[idx], tgt, integer_valued=False, non_negative=True)
                     elif constraint_type == "calendar_weighted_mean":

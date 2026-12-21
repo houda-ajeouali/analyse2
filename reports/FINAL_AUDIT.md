@@ -26,9 +26,9 @@
 3. **Pureté de calibration des intervalles de prévision (`src/forecasting/backtesting.py`)** :
    - *Constat* : l'échelle d'incertitude future `sigma_fut` concaténait les résidus du jeu Test final.
    - *Résolution* : `sigma_fut` calibré exclusivement sur les résidus pré-test du backtesting à origine glissante et en échantillon ; le jeu de Test final reste 100 % intact. Test automatisé anti-leakage ajouté (`test_interval_calibration_and_model_naming_integrity`).
-4. **Sélection de modèle sensible à une fenêtre de validation unique (`src/forecasting/evaluation.py`)** :
-   - *Constat* : un modèle complexe pouvait obtenir un bon score sur une seule fenêtre de validation malgré un `Backtest MASE > 1,0`.
-   - *Résolution* : score de sélection composite `0,50 × Val MASE + 0,50 × Backtest MASE + 0,15 × std_MASE` + règle de parcimonie (`≤ 2 %` face au meilleur baseline).
+4. **Sélection de modèle sensible à une fenêtre de validation unique (`src/forecasting/evaluation.py`) — règle historique remplacée** :
+   - *Constat initial* : un score composite mélangeait Validation et backtesting non imbriqué, ce qui surestimait l'indépendance des folds.
+   - *Correction sur la branche d'audit* : la sélection utilise maintenant exclusivement la métrique Validation et la parcimonie. Les hyperparamètres sont retunés dans chaque origine du backtesting ; les métriques Test ne participent jamais à la sélection.
 
 ### Sévérité Moyenne
 5. **Re-entraînement involontaire des modèles sur interactions secondaires (`pages/forecasting.py`)** :
@@ -43,3 +43,10 @@
 ### Sévérité Faible (Limites documentées)
 9. **Politique Windows Application Control** : certains binaires Cython tiers (`statsmodels._stl`, `statsmodels._conventional`, `scikit-learn`, `xgboost`) peuvent être bloqués sur postes Windows restrictifs ; des implémentations exactes NumPy/SciPy garantissent un fonctionnement continu sans dégradation.
 10. **Limites Streamlit natives** : en-têtes longs de catégories dans la sidebar fixe (`~300 px`) et défilement des barres d'onglets sur écrans étroits.
+
+
+## Addendum — audit forecasting sur la branche d'audit (21 décembre 2026)
+
+Ce rapport historique décrit l'état de la branche `feature/final-project-release` au moment de sa rédaction. Les règles de sélection de modèles décrites au point 4 ne représentent plus le protocole de la branche `audit/data-provenance-clarity` : le score composite Validation/Backtesting a été retiré, la sélection utilise Validation uniquement, et le backtesting du pipeline retune désormais les hyperparamètres dans chaque origine avec une validation interne chronologique. Les détails et limites à jour figurent dans `docs/FORECASTING_METHODOLOGY.md` et `reports/DATA_PROVENANCE_AUDIT.md`.
+
+Le Test final demeure une évaluation post-sélection ; il n'est utilisé ni pour choisir le modèle ni pour régler ses hyperparamètres.

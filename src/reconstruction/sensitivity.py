@@ -66,8 +66,13 @@ def _aligned_pair_correlations(
     pr = float(stats.pearsonr(x, y)[0])
     sr = float(stats.spearmanr(x, y)[0])
     kt = float(stats.kendalltau(x, y)[0])
-    dx = np.diff(x)
-    dy = np.diff(y)
+
+    # Les différences ne sont comparables que pour deux observations mensuelles consécutives.
+    dates = pd.to_datetime(m["_date"])
+    serial = dates.dt.year.to_numpy(dtype=int) * 12 + dates.dt.month.to_numpy(dtype=int)
+    consecutive = np.diff(serial) == 1
+    dx = np.diff(x)[consecutive]
+    dy = np.diff(y)[consecutive]
     dr = float(stats.pearsonr(dx, dy)[0]) if (len(dx) >= 6 and np.std(dx) > 1e-12 and np.std(dy) > 1e-12) else None
     return {
         "n": int(len(m)),
@@ -84,7 +89,13 @@ def _cagr_and_volatility(df: pd.DataFrame, ind: str, seg: str, zone: str) -> dic
         return {"n": int(len(f)), "mean": None, "std": None, "cv_pct": None, "mom_vol_pct": None, "cagr_pct": None}
     f = f.sort_values("_date")
     v = f["_value"].to_numpy(dtype=float)
-    pct = pd.Series(v).pct_change().dropna() * 100.0
+    dates = pd.to_datetime(f["_date"])
+    serial = dates.dt.year.to_numpy(dtype=int) * 12 + dates.dt.month.to_numpy(dtype=int)
+    consecutive = np.diff(serial) == 1
+    previous = v[:-1][consecutive]
+    current = v[1:][consecutive]
+    valid_previous = np.abs(previous) > 1e-9
+    pct = 100.0 * (current[valid_previous] - previous[valid_previous]) / previous[valid_previous]
     n_years = (f["_date"].iloc[-1] - f["_date"].iloc[0]).days / 365.25
     cagr = (100.0 * ((v[-1] / v[0]) ** (1.0 / n_years) - 1.0)) if (n_years >= 1.0 and v[0] > 0 and v[-1] > 0) else None
     return {
@@ -92,7 +103,7 @@ def _cagr_and_volatility(df: pd.DataFrame, ind: str, seg: str, zone: str) -> dic
         "mean": round(float(np.mean(v)), 2),
         "std": round(float(np.std(v, ddof=1)), 2),
         "cv_pct": round(100.0 * float(np.std(v, ddof=1)) / max(1e-9, float(np.mean(v))), 2),
-        "mom_vol_pct": round(float(pct.std(ddof=1)), 2) if len(pct) >= 2 else None,
+        "mom_vol_pct": round(float(np.std(pct, ddof=1)), 2) if len(pct) >= 2 else None,
         "cagr_pct": round(float(cagr), 2) if cagr is not None else None,
     }
 
@@ -201,7 +212,7 @@ def run_statistical_sensitivity(
             tgts = {}
             for yr in np.unique(yrs):
                 idx = np.where(yrs == yr)[0]
-                if len(idx) == 12:
+                if len(idx) == 12 and np.array_equal(np.sort(mos[idx]), np.arange(1, 13)):
                     tgts[int(yr)] = float(np.sum(vals[idx])) if ctype == "sum" else float(np.mean(vals[idx]))
             trajs = generate_reconciled_trajectories(
                 vals, yrs, mos, res_arr, annual_targets=tgts, constraint_type=ctype, n_trajectories=25, seed=seed
@@ -212,18 +223,42 @@ def run_statistical_sensitivity(
             ][["Date", "IPC_Carburants_Base2017"]]
             merged = pd.merge(sub[["Date"]].reset_index(drop=True), ipc, on="Date", how="inner")
             if len(merged) == len(vals):
-                fuel = merged["IPC_Carburants_Base2017"].to_numpy(dtype=float)
-                rs = [float(stats.pearsonr(trajs[k], fuel)[0]) for k in range(trajs.shape[0])]
-                drs = [float(stats.pearsonr(np.diff(trajs[k]), np.diff(fuel))[0]) for k in range(trajs.shape[0])]
-                traj_rows.append(
-                    {
-                        "Série vs IPC Carburants (2017–2024)": f"{seg} ({col})",
-                        "Trajectoires": 25,
-                        "Pearson r [P10 ; P90]": f"[{np.quantile(rs, 0.1):.3f} ; {np.quantile(rs, 0.9):.3f}]",
-                        "Pearson ΔMoM [P10 ; P90]": f"[{np.quantile(drs, 0.1):.3f} ; {np.quantile(drs, 0.9):.3f}]",
-                        "Interprétation": "Les corrélations en niveaux restent dominées par la tendance annuelle ; les corrélations mensuelles différenciées (ΔMoM) sont fortement sensibles aux résidus de désagrégation.",
-                    }
-                )
+                fuel = pd.to_numeric(merged["IPC_Carburants_Base2017"], errors="coerce").to_numpy(dtype=float)
+                dates = pd.to_datetime(merged["Date"], errors="coerce")
+                level_valid = np.isfinite(fuel) & np.isfinite(vals)
+                if (
+                    not dates.isna().any()
+                    and int(level_valid.sum()) >= 8
+                    and np.std(fuel[level_valid]) > 1e-12
+                ):
+                    rs = [
+                        float(stats.pearsonr(trajs[k, level_valid], fuel[level_valid])[0])
+                        for k in range(trajs.shape[0])
+                        if np.std(trajs[k, level_valid]) > 1e-12
+                    ]
+                    serial = dates.dt.year.to_numpy(dtype=int) * 12 + dates.dt.month.to_numpy(dtype=int)
+                    consecutive = np.diff(serial) == 1
+                    fuel_diff = np.diff(fuel)
+                    diff_valid = consecutive & np.isfinite(fuel_diff)
+                    drs = []
+                    if int(diff_valid.sum()) >= 6 and np.std(fuel_diff[diff_valid]) > 1e-12:
+                        for k in range(trajs.shape[0]):
+                            traj_diff = np.diff(trajs[k])
+                            if np.std(traj_diff[diff_valid]) > 1e-12:
+                                drs.append(float(stats.pearsonr(traj_diff[diff_valid], fuel_diff[diff_valid])[0]))
+                    if rs:
+                        traj_rows.append(
+                            {
+                                "Série vs IPC Carburants (2017–2024)": f"{seg} ({col})",
+                                "Trajectoires": len(rs),
+                                "Pearson r [P10 ; P90]": f"[{np.quantile(rs, 0.1):.3f} ; {np.quantile(rs, 0.9):.3f}]",
+                                "Pearson ΔMoM [P10 ; P90]": (
+                                    f"[{np.quantile(drs, 0.1):.3f} ; {np.quantile(drs, 0.9):.3f}]"
+                                    if drs else "Non calculable — transitions consécutives insuffisantes"
+                                ),
+                                "Interprétation": "Les corrélations en niveaux restent dominées par la tendance annuelle ; les corrélations mensuelles différenciées (ΔMoM) excluent les transitions qui traversent une lacune.",
+                            }
+                        )
 
     return {
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),

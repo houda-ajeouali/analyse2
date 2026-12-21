@@ -17,8 +17,9 @@ import numpy as np
 import pandas as pd
 
 from src.forecasting.data_preparation import PreparedForecastSeries
-from src.forecasting.evaluation import compute_forecast_metrics, select_best_model
+from src.forecasting.evaluation import compute_forecast_metrics, compute_residual_diagnostics, select_best_model
 from src.forecasting.models import MODEL_LABELS_FR, fit_and_forecast
+from src.forecasting.features import forecast_exogenous_causally
 from src.forecasting.uncertainty import (
     compute_interval_coverage,
     compute_interval_width_pct,
@@ -114,6 +115,51 @@ def tune_model_on_validation(
     return best_hp, best_metrics, best_pred
 
 
+def _score_exogenous_forecast(
+    exog_df: pd.DataFrame | None,
+    train_dates: pd.Series,
+    test_dates: pd.Series,
+    fold_label: str,
+) -> list[dict[str, Any]]:
+    """Évalue les exogènes projetées sans utiliser leurs valeurs futures dans la prévision."""
+    if exog_df is None or exog_df.empty or "date" not in exog_df.columns:
+        return []
+    work = exog_df.copy()
+    work["date"] = pd.to_datetime(work["date"], errors="coerce")
+    work = work.dropna(subset=["date"]).sort_values("date")
+    if work["date"].duplicated().any():
+        work = work.drop_duplicates(subset=["date"], keep="last")
+    train = work[work["date"].isin(pd.to_datetime(train_dates))].copy()
+    actual = work[work["date"].isin(pd.to_datetime(test_dates))].copy()
+    future_dates = pd.DatetimeIndex(pd.to_datetime(test_dates))
+    if train.empty or actual.empty:
+        return []
+    predicted, _ = forecast_exogenous_causally(train, future_dates)
+    actual = actual.set_index("date")
+    rows: list[dict[str, Any]] = []
+    for col in [name for name in predicted.columns if name != "date" and name in actual.columns]:
+        y_true = pd.to_numeric(actual[col].reindex(future_dates), errors="coerce").to_numpy(dtype=float)
+        y_pred = pd.to_numeric(predicted[col], errors="coerce").to_numpy(dtype=float)
+        mask = np.isfinite(y_true) & np.isfinite(y_pred)
+        if not mask.any():
+            continue
+        yt, yp = y_true[mask], y_pred[mask]
+        denom = np.abs(yt) + np.abs(yp)
+        valid = denom > 1e-9
+        smape = (
+            float(np.mean(2.0 * np.abs(yt[valid] - yp[valid]) / denom[valid]) * 100.0)
+            if valid.any() else None
+        )
+        rows.append({
+            "Fold": fold_label,
+            "Variable exogène": col,
+            "n": int(len(yt)),
+            "MAE": float(np.mean(np.abs(yt - yp))),
+            "sMAPE (%)": smape,
+        })
+    return rows
+
+
 def run_rolling_origin_backtest(
     model_key: str,
     dates: pd.Series,
@@ -125,15 +171,41 @@ def run_rolling_origin_backtest(
     hyperparams: dict[str, Any] | None = None,
     allow_non_negative: bool = True,
     align_to_year_end: bool = False,
+    retune_each_origin: bool = False,
 ) -> dict[str, Any]:
     """
     Exécute un backtesting à origine glissante (expanding window / TimeSeriesSplit)
     afin de mesurer la stabilité hors échantillon multi-origines et calibrer les résidus.
+    Lorsque retune_each_origin=True, chaque fold règle ses hyperparamètres sur une
+    validation interne strictement antérieure à sa fenêtre de test.
     Lorsque `align_to_year_end=True` (séries mensuelles désagrégées sur bilans annuels),
     aligne les coupures sur des fins d'année civile (décembre) pour prévenir la fuite
     intra-annuelle liée au total annuel officiel.
     """
     n = len(y)
+    if frequency not in ("MS", "YS"):
+        raise ValueError("frequency doit être 'MS' (mensuelle) ou 'YS' (annuelle).")
+    if n_splits < 1 or horizon < 1:
+        raise ValueError("n_splits et horizon doivent être des entiers strictement positifs.")
+    if len(dates) != n:
+        raise ValueError(f"Longueurs incompatibles : len(dates)={len(dates)} et len(y)={n}.")
+
+    dt = pd.Series(pd.to_datetime(dates, errors="coerce")).reset_index(drop=True)
+    if dt.isna().any():
+        raise ValueError("Les dates du backtesting contiennent des valeurs invalides.")
+    if dt.duplicated().any() or not dt.is_monotonic_increasing:
+        raise ValueError("Les dates du backtesting doivent être uniques et strictement croissantes.")
+    period_freq = "M" if frequency == "MS" else "Y"
+    periods = pd.PeriodIndex(dt, freq=period_freq)
+    if len(periods) > 1 and not np.all(np.diff(periods.asi8) == 1):
+        raise ValueError(
+            "Le backtesting exige une série temporelle régulière sans lacune ; "
+            "préparer d'abord un bloc continu ou segmenter la série."
+        )
+    y = np.asarray(y, dtype=float)
+    if not np.isfinite(y).all():
+        raise ValueError("Les valeurs de la série de backtesting doivent être finies.")
+    dates = dt
     season = 12 if frequency == "MS" else 1
     min_train = max(12 if frequency == "MS" else 4, n // 2)
     h_eff = max(2, min(horizon, max(2, (n - min_train) // max(1, n_splits))))
@@ -142,11 +214,17 @@ def run_rolling_origin_backtest(
         return {
             "folds_df": pd.DataFrame(),
             "predictions_df": pd.DataFrame(),
+            "exogenous_forecast_df": pd.DataFrame(columns=["Fold", "Variable exogène", "n", "MAE", "sMAPE (%)"]),
             "mean_mase": None,
             "std_mase": None,
             "mean_mae": None,
             "residuals": np.array([], dtype=float),
             "year_end_aligned": False,
+            "n_folds_requested": int(n_splits),
+            "n_folds_completed": 0,
+            "n_folds_skipped": int(n_splits),
+            "nested_tuning": bool(retune_each_origin),
+            "fallback_short_history": True,
         }
 
     # Calculer jusqu'à `n_splits` origines régulièrement espacées (ou alignées sur décembre si demandé)
@@ -170,12 +248,43 @@ def run_rolling_origin_backtest(
     fold_rows: list[dict[str, Any]] = []
     pred_frames: list[pd.DataFrame] = []
     all_resids: list[np.ndarray] = []
+    exogenous_rows: list[dict[str, Any]] = []
+    skipped_folds = 0
 
     for fold_idx, orig in enumerate(origins, start=1):
         d_tr = dates.iloc[:orig]
         y_tr = y[:orig]
         d_te = dates.iloc[orig : orig + h_eff]
         y_te = y[orig : orig + h_eff]
+        fold_hyperparams = hyperparams
+        nested_tuned = False
+
+        if retune_each_origin:
+            inner_val_len = min(h_eff, max(2, len(y_tr) // 5))
+            inner_train_end = len(y_tr) - inner_val_len
+            if frequency == "YS":
+                min_inner_train = 4
+            elif model_key in ("sarima", "sarimax"):
+                min_inner_train = 30
+            elif model_key in ("random_forest", "xgboost"):
+                min_inner_train = 24
+            else:
+                min_inner_train = 12
+            if inner_train_end < min_inner_train:
+                # Ne jamais réutiliser un réglage appris sur une Validation future.
+                skipped_folds += 1
+                continue
+            fold_hyperparams, _, _ = tune_model_on_validation(
+                model_key,
+                d_tr.iloc[:inner_train_end],
+                y_tr[:inner_train_end],
+                d_tr.iloc[inner_train_end:],
+                y_tr[inner_train_end:],
+                exog_df,
+                frequency=frequency,
+                allow_non_negative=allow_non_negative,
+            )
+            nested_tuned = True
 
         res = fit_and_forecast(
             model_key,
@@ -184,21 +293,30 @@ def run_rolling_origin_backtest(
             horizon=len(y_te),
             frequency=frequency,
             exog_df=exog_df,
-            hyperparams=hyperparams,
+            hyperparams=fold_hyperparams,
             allow_non_negative=allow_non_negative,
         )
         met = compute_forecast_metrics(y_te, res.point_forecast, y_tr, season=season)
         all_resids.append(y_te - res.point_forecast)
+        fold_label = f"Origine {fold_idx}"
+        exog_fold_rows = _score_exogenous_forecast(exog_df, d_tr, d_te, fold_label)
+        exogenous_rows.extend(exog_fold_rows)
+        exog_smape_values = [
+            row["sMAPE (%)"] for row in exog_fold_rows if row["sMAPE (%)"] is not None
+        ]
+        exog_mean_smape = float(np.mean(exog_smape_values)) if exog_smape_values else None
 
         fold_rows.append(
             {
-                "Fold": f"Origine {fold_idx}",
+                "Fold": fold_label,
                 "Fin Train": pd.Timestamp(d_tr.iloc[-1]).strftime("%Y-%m"),
                 "Fenêtre Test": f"{pd.Timestamp(d_te.iloc[0]).strftime('%Y-%m')} → {pd.Timestamp(d_te.iloc[-1]).strftime('%Y-%m')}",
                 "MAE": met["mae"],
                 "RMSE": met["rmse"],
                 "sMAPE (%)": met["smape"],
                 "MASE": met["mase"],
+                "Tuning imbriqué": nested_tuned,
+                "Exog sMAPE moyen (%)": round(exog_mean_smape, 2) if exog_mean_smape is not None else None,
             }
         )
         pred_frames.append(
@@ -212,8 +330,17 @@ def run_rolling_origin_backtest(
             )
         )
 
-    folds_df = pd.DataFrame(fold_rows)
+    folds_df = pd.DataFrame(
+        fold_rows,
+        columns=[
+            "Fold", "Fin Train", "Fenêtre Test", "MAE", "RMSE",
+            "sMAPE (%)", "MASE", "Tuning imbriqué", "Exog sMAPE moyen (%)",
+        ],
+    )
     preds_df = pd.concat(pred_frames, ignore_index=True) if pred_frames else pd.DataFrame()
+    exog_df_metrics = pd.DataFrame(
+        exogenous_rows, columns=["Fold", "Variable exogène", "n", "MAE", "sMAPE (%)"]
+    )
     resids_all = np.concatenate(all_resids) if all_resids else np.array([], dtype=float)
     mase_vals = folds_df["MASE"].dropna()
     mae_vals = folds_df["MAE"].dropna()
@@ -221,11 +348,17 @@ def run_rolling_origin_backtest(
     return {
         "folds_df": folds_df,
         "predictions_df": preds_df,
+        "exogenous_forecast_df": exog_df_metrics,
         "mean_mase": round(float(mase_vals.mean()), 3) if not mase_vals.empty else None,
         "std_mase": round(float(mase_vals.std(ddof=1)), 3) if len(mase_vals) >= 2 else 0.0,
         "mean_mae": round(float(mae_vals.mean()), 3) if not mae_vals.empty else None,
         "residuals": resids_all,
         "year_end_aligned": year_end_used,
+        "n_folds_requested": int(len(origins)),
+        "n_folds_completed": int(len(fold_rows)),
+        "n_folds_skipped": int(skipped_folds),
+        "nested_tuning": bool(retune_each_origin),
+        "fallback_short_history": bool(retune_each_origin and not fold_rows),
     }
 
 
@@ -335,31 +468,46 @@ def build_annual_2030_projection(
             return float(vals.sum())
         return float(vals.mean())
 
-    # MI-052 : simulations jointes corrélées (AR(1) rho=0.7 sur résidus mensuels) pour bornes annuelles
-    # lorsque des mois projetés sont agrégés en cumul ou moyenne pondérée annuelle
+    # MI-052 : dépendance mensuelle inconnue -> sensibilité des bornes annuelles à rho.
+    # rho=0.70 reste le scénario central historique ; 0.00 et 0.90 encadrent des hypothèses plausibles.
     rng_annual = np.random.default_rng(2025)
     n_sim = 500
     fut_mask_all = combined["type"] == "Projection"
-    sim_paths = None
+    sim_paths_by_rho: dict[float, pd.DataFrame] = {}
     if prepared.frequency == "MS" and fut_mask_all.any() and (is_additive_flow or is_daily_rate):
         n_fut = int(fut_mask_all.sum())
         fut_slice = combined.loc[fut_mask_all].sort_values("date")
-        # Reconstituer les demi-largeurs 95% marginales par horizon
         half_95 = np.maximum(
             0.0,
             (fut_slice["upper_95"].to_numpy(dtype=float) - fut_slice["lower_95"].to_numpy(dtype=float)) / 2.0,
         )
         sd_h = half_95 / 1.959963984540054
-        rho = 0.70
-        z = np.zeros((n_sim, n_fut), dtype=float)
-        eps = rng_annual.standard_normal((n_sim, n_fut))
-        for t in range(n_fut):
-            z[:, t] = eps[:, t] if t == 0 else (rho * z[:, t - 1] + np.sqrt(1.0 - rho ** 2) * eps[:, t])
         pt = fut_slice["value"].to_numpy(dtype=float)
-        sim_fut = pt[None, :] + z * sd_h[None, :]
-        if allow_non_negative:
-            sim_fut = np.maximum(0.0, sim_fut)
-        sim_paths = pd.DataFrame(sim_fut.T, index=fut_slice.index)
+        # Nombres aléatoires communs : les écarts entre rho ne dépendent pas d'un tirage différent.
+        eps = rng_annual.standard_normal((n_sim, n_fut))
+        for rho in (0.0, 0.70, 0.90):
+            z = np.zeros((n_sim, n_fut), dtype=float)
+            for t in range(n_fut):
+                z[:, t] = eps[:, t] if t == 0 else (
+                    rho * z[:, t - 1] + np.sqrt(1.0 - rho ** 2) * eps[:, t]
+                )
+            sim_fut = pt[None, :] + z * sd_h[None, :]
+            if allow_non_negative:
+                sim_fut = np.maximum(0.0, sim_fut)
+            sim_paths_by_rho[rho] = pd.DataFrame(sim_fut.T, index=fut_slice.index)
+
+    def _annual_simulations(g_df: pd.DataFrame, paths: pd.DataFrame) -> np.ndarray:
+        days_g = pd.to_datetime(g_df["date"]).dt.days_in_month.to_numpy(dtype=float)
+        ann_sims = np.zeros(n_sim, dtype=float)
+        for idx_row, row_g in g_df.iterrows():
+            weight = float(pd.Timestamp(row_g["date"]).days_in_month) if is_daily_rate else 1.0
+            if row_g["type"] == "Projection" and idx_row in paths.index:
+                ann_sims += paths.loc[idx_row].to_numpy(dtype=float) * weight
+            else:
+                ann_sims += float(row_g["value"]) * weight
+        if is_daily_rate and float(np.sum(days_g)) > 0:
+            ann_sims = ann_sims / float(np.sum(days_g))
+        return ann_sims
 
     rows = []
     for yr, g in combined.sort_values("date").groupby("Annee", sort=True):
@@ -368,22 +516,32 @@ def build_annual_2030_projection(
             continue
         is_proj = "Projection" in g["type"].values
         val = _agg_series_col(g, "value")
-        if is_proj and sim_paths is not None and (g["type"] == "Projection").any():
-            days_g = pd.to_datetime(g["date"]).dt.days_in_month.to_numpy(dtype=float)
-            ann_sims = np.zeros(n_sim, dtype=float)
-            for idx_row, row_g in g.iterrows():
-                w_row = float(pd.Timestamp(row_g["date"]).days_in_month) if is_daily_rate else 1.0
-                if row_g["type"] == "Projection" and idx_row in sim_paths.index:
-                    ann_sims += sim_paths.loc[idx_row].to_numpy(dtype=float) * w_row
-                else:
-                    ann_sims += float(row_g["value"]) * w_row
-            if is_daily_rate and float(np.sum(days_g)) > 0:
-                ann_sims = ann_sims / float(np.sum(days_g))
-            lo80 = float(np.quantile(ann_sims, 0.10))
-            hi80 = float(np.quantile(ann_sims, 0.90))
-            lo95 = float(np.quantile(ann_sims, 0.025))
-            hi95 = float(np.quantile(ann_sims, 0.975))
-            interval_basis = "Simulation jointe corrélée (heuristique, ρ=0,70)"
+        rho0_bounds = (np.nan, np.nan)
+        rho90_bounds = (np.nan, np.nan)
+        rho_width_sensitivity = np.nan
+        if is_proj and sim_paths_by_rho:
+            sims_by_rho = {
+                rho: _annual_simulations(g, paths)
+                for rho, paths in sim_paths_by_rho.items()
+            }
+            central_sims = sims_by_rho[0.70]
+            lo80 = float(np.quantile(central_sims, 0.10))
+            hi80 = float(np.quantile(central_sims, 0.90))
+            lo95 = float(np.quantile(central_sims, 0.025))
+            hi95 = float(np.quantile(central_sims, 0.975))
+            rho0_bounds = (
+                float(np.quantile(sims_by_rho[0.0], 0.025)),
+                float(np.quantile(sims_by_rho[0.0], 0.975)),
+            )
+            rho90_bounds = (
+                float(np.quantile(sims_by_rho[0.90], 0.025)),
+                float(np.quantile(sims_by_rho[0.90], 0.975)),
+            )
+            width0 = rho0_bounds[1] - rho0_bounds[0]
+            width90 = rho90_bounds[1] - rho90_bounds[0]
+            if width0 > 1e-12:
+                rho_width_sensitivity = float((width90 / width0 - 1.0) * 100.0)
+            interval_basis = "Simulation jointe heuristique (rho central=0,70 ; sensibilité 0,00–0,90)"
         elif is_proj:
             lo80 = _agg_series_col(g, "lower_80")
             hi80 = _agg_series_col(g, "upper_80")
@@ -403,6 +561,11 @@ def build_annual_2030_projection(
                 "IC 80 % haut": round(hi80, 2),
                 "IC 95 % bas": round(lo95, 2),
                 "IC 95 % haut": round(hi95, 2),
+                "IC 95 % bas (rho=0,00)": round(rho0_bounds[0], 2) if np.isfinite(rho0_bounds[0]) else np.nan,
+                "IC 95 % haut (rho=0,00)": round(rho0_bounds[1], 2) if np.isfinite(rho0_bounds[1]) else np.nan,
+                "IC 95 % bas (rho=0,90)": round(rho90_bounds[0], 2) if np.isfinite(rho90_bounds[0]) else np.nan,
+                "IC 95 % haut (rho=0,90)": round(rho90_bounds[1], 2) if np.isfinite(rho90_bounds[1]) else np.nan,
+                "Variation largeur IC95 rho 0→0,9 (%)": round(rho_width_sensitivity, 1) if np.isfinite(rho_width_sensitivity) else np.nan,
                 "Base intervalles": interval_basis,
             }
         )
@@ -419,9 +582,9 @@ def run_full_forecasting_pipeline(
     Exécute le pipeline complet :
       1. Split chronologique Train / Validation / Test intact
       2. Tuning sur Validation pour chaque modèle éligible
-      3. Backtesting rolling-origin sur Train + Validation
+      3. Backtesting rolling-origin imbriqué sur Train + Validation
       4. Évaluation finale sur le jeu de Test intact (MAE, RMSE, MAPE, sMAPE, MASE, R², PICP 80/95)
-      5. Sélection automatique du meilleur modèle sur Validation + stabilité
+      5. Sélection automatique du meilleur modèle sur Validation uniquement
       6. Ré-entraînement sur tout l'historique et génération des prévisions futures + IC 80/95 % + 2030.
     """
     if not prepared.is_eligible:
@@ -473,6 +636,15 @@ def run_full_forecasting_pipeline(
             hyperparams=best_hp,
             allow_non_negative=allow_non_negative,
             align_to_year_end=align_year_end,
+            retune_each_origin=True,
+        )
+
+        residual_diagnostics = compute_residual_diagnostics(bt["residuals"])
+        exog_diag_df = bt.get("exogenous_forecast_df", pd.DataFrame())
+        exog_mean_smape = (
+            float(exog_diag_df["sMAPE (%)"].dropna().mean())
+            if not exog_diag_df.empty and exog_diag_df["sMAPE (%)"].notna().any()
+            else None
         )
 
         # MI-043 : Couverture pré-test sur la fenêtre Validation calibrée STRICTEMENT sur Train uniquement
@@ -498,6 +670,7 @@ def run_full_forecasting_pipeline(
             hyperparams=best_hp,
             allow_non_negative=allow_non_negative,
             align_to_year_end=align_year_end,
+            retune_each_origin=True,
         )
         sigma_val_check = estimate_residual_scale(tr_fit.residuals_in_sample, bt_train_only["residuals"])
         val_pis_check = compute_prediction_intervals(val_pred, sigma_val_check, model_key=m_key, allow_non_negative=allow_non_negative)
@@ -585,6 +758,7 @@ def run_full_forecasting_pipeline(
             "val_metrics": val_met,
             "test_metrics": te_met,
             "backtest": bt,
+            "residual_diagnostics": residual_diagnostics,
             "val_df": val_df,
             "test_df": test_df,
             "future_df": future_df,
@@ -603,6 +777,12 @@ def run_full_forecasting_pipeline(
                 "Val Couv. IC 80 %": val_picp_80,
                 "Backtest MASE": bt["mean_mase"],
                 "Backtest std MASE": bt["std_mase"],
+                "Résidus backtest (n)": residual_diagnostics["n"],
+                "Ljung-Box p (résidus)": residual_diagnostics["ljung_box_pvalue"],
+                "ARCH LM p (résidus)": residual_diagnostics["arch_pvalue"],
+                "Jarque-Bera p (résidus)": residual_diagnostics["jarque_bera_pvalue"],
+                "Biais résidus backtest": residual_diagnostics["mean_bias"],
+                "Backtest exog sMAPE (%)": round(exog_mean_smape, 2) if exog_mean_smape is not None else None,
                 "Test MAE": te_met["mae"],
                 "Test RMSE": te_met["rmse"],
                 "Test MAPE (%)": te_met["mape"],
@@ -633,6 +813,23 @@ def run_full_forecasting_pipeline(
         ).round(3)
     else:
         comparison_df["Ratio MAE vs Naïf (Test)"] = np.nan
+
+    # Référence saisonnière sur exactement la même fenêtre Test, même si elle n'a pas été sélectionnée.
+    seasonal_fit = fit_and_forecast(
+        "seasonal_naive", d_tv, y_tv, horizon=len(y_te),
+        frequency=prepared.frequency, allow_non_negative=allow_non_negative,
+    )
+    seasonal_metrics = compute_forecast_metrics(
+        y_te, seasonal_fit.point_forecast, y_tv, season=season
+    )
+    seasonal_te_mae = seasonal_metrics.get("mae")
+    comparison_df["Test MAE Naïf saisonnier (référence)"] = seasonal_te_mae
+    if seasonal_te_mae is not None and seasonal_te_mae > 1e-12 and not comparison_df.empty:
+        comparison_df["Ratio MAE vs Naïf saisonnier (Test)"] = (
+            pd.to_numeric(comparison_df["Test MAE"], errors="coerce") / seasonal_te_mae
+        ).round(3)
+    else:
+        comparison_df["Ratio MAE vs Naïf saisonnier (Test)"] = np.nan
 
     best_key, rationale_fr = select_best_model(comparison_df, reconstructed_pct=reconstructed_pct)
     best_art = model_artifacts[best_key]

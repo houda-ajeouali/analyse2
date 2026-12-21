@@ -49,7 +49,7 @@ def page_header(
     st.html(
         f"""
         <div class="mi-page-header">
-            <div class="mi-breadcrumb">{html.escape(category)} <span class="sep">/</span> {html.escape(title)}</div>
+            <div class="mi-breadcrumb">{html.escape(category)}</div>
             <div class="mi-page-title">{html.escape(title)}</div>
             <p class="mi-page-objective">{html.escape(objective)}</p>
             {chips_block}
@@ -234,7 +234,7 @@ def page_footer(min_year: int = 1960, max_year: int = 2026) -> None:
         f"""
         <div class="mi-footer">
             <div><strong>MOBILITY INSIGHTS — CASABLANCA–SETTAT</strong> · Plateforme d'intelligence territoriale &amp; statistique</div>
-            <div>Base consolidée {min_year}–{max_year} · 16 segments · 48 variables · 18 sources officielles</div>
+            <div>Base consolidée {min_year}–{max_year} · 16 segments · 48 variables · 18 références documentaires</div>
         </div>
         """
     )

@@ -12,8 +12,8 @@ Application **100 % Python natif & Streamlit**, légère, portable et déployabl
 
 ### Windows (PowerShell)
 ```powershell
-git clone https://github.com/Zakaria-codes/analyse.git
-cd analyse
+git clone https://github.com/houda-ajeouali/analyse2.git
+cd analyse2
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
@@ -22,8 +22,8 @@ python -m streamlit run app.py
 
 ### Linux / macOS
 ```bash
-git clone https://github.com/Zakaria-codes/analyse.git
-cd analyse
+git clone https://github.com/houda-ajeouali/analyse2.git
+cd analyse2
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
@@ -36,11 +36,11 @@ L'application est accessible localement sur `http://localhost:8501`.
 
 ## 2. Déploiement sur Streamlit Community Cloud
 
-1. Pousser la branche validée sur GitHub : `https://github.com/Zakaria-codes/analyse`.
+1. Pousser la branche validée sur GitHub : `https://github.com/houda-ajeouali/analyse2`.
 2. Se connecter à [share.streamlit.io](https://share.streamlit.io) et cliquer sur **Create app** / **New app**.
 3. Renseigner les paramètres suivants :
-   - **Repository** : `Zakaria-codes/analyse`
-   - **Branch** : `main` (après validation et fusion)
+   - **Repository** : `houda-ajeouali/analyse2`
+   - **Branch** : `audit/data-provenance-clarity` pour tester cette branche ; utiliser `main` uniquement après sa validation et sa fusion.
    - **Main file path** : `app.py`
    - **Python version** : `3.12`
 4. Déployer. Streamlit Community Cloud installe automatiquement `requirements.txt` et applique `.streamlit/config.toml`.
@@ -62,10 +62,10 @@ python -m pytest tests/ -v
 
 ### Pipeline CI natif Python (`.github/workflows/ci.yml`)
 Exécuté automatiquement sur chaque `push` et `pull_request` (Ubuntu + Python 3.11 & 3.12) :
-1. Installation de `requirements.txt`.
+1. Installation des dépendances de test et d'exécution via `requirements-dev.txt`.
 2. Vérification AST de tous les fichiers Python.
 3. Contrôle d'intégrité du dataset CSV (`6 724 × 48`, 0 doublon).
-4. Exécution des `55` tests `pytest` avec rapport de couverture (`--cov=src --cov=ui`).
+4. Exécution de la suite `pytest` (217 tests lors de la dernière exécution locale rapportée) avec rapport de couverture (`--cov=src --cov=ui`).
 5. Smoke test d'importation (14 pages, 12 couches SIG, audit prédictif).
 
 ---

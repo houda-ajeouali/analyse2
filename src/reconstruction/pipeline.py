@@ -84,14 +84,27 @@ def _apply_denton_to_block(
     if np.any(~np.isfinite(vals)):
         return {}
 
+    dates = pd.to_datetime(sub["Date"], errors="coerce")
+    if dates.isna().any():
+        return {}
     yrs = sub["Annee"].to_numpy(dtype=int)
     mos = sub["Mois"].to_numpy(dtype=int)
+    date_years = dates.dt.year.to_numpy(dtype=int)
+    date_months = dates.dt.month.to_numpy(dtype=int)
+    serial = date_years * 12 + date_months
+    if (
+        len(np.unique(serial)) != len(serial)
+        or (len(serial) > 1 and not np.all(np.diff(serial) == 1))
+        or not np.array_equal(yrs, date_years)
+        or not np.array_equal(mos, date_months)
+    ):
+        return {}
     days = month_days_vector(yrs, mos)
 
     annual_targets: dict[int, float] = {}
     for yr in np.unique(yrs):
         idx = np.where(yrs == yr)[0]
-        if len(idx) == 12:
+        if len(idx) == 12 and np.array_equal(np.sort(mos[idx]), np.arange(1, 13)):
             if constraint_type == "sum":
                 raw_sum = float(np.sum(vals[idx]))
                 annual_targets[int(yr)] = float(int(round(raw_sum))) if integer_valued else raw_sum
@@ -111,7 +124,7 @@ def _apply_denton_to_block(
         shares = np.ones(len(vals), dtype=float)
         for yr in np.unique(yrs):
             idx = np.where(yrs == yr)[0]
-            if len(idx) == 12 and float(np.mean(vals[idx])) > 1e-9:
+            if len(idx) == 12 and np.array_equal(np.sort(mos[idx]), np.arange(1, 13)) and float(np.mean(vals[idx])) > 1e-9:
                 shares[idx] = vals[idx] / float(np.mean(vals[idx]))
         prof = np.array([float(np.median(shares[mos == m])) if np.any(mos == m) else 1.0 for m in range(1, 13)])
         prof = prof / max(1e-9, float(np.mean(prof)))
@@ -129,7 +142,7 @@ def _apply_denton_to_block(
     if integer_valued and constraint_type == "sum":
         for yr, tgt in annual_targets.items():
             idx = np.where(yrs == yr)[0]
-            if len(idx) == 12:
+            if len(idx) == 12 and np.array_equal(np.sort(mos[idx]), np.arange(1, 13)):
                 new_vals[idx] = hamilton_integer_round(new_vals[idx], target_sum=int(round(tgt))).astype(float)
     elif round_decimals is not None:
         new_vals = np.round(new_vals, round_decimals)
@@ -276,6 +289,9 @@ def build_candidate_dataset(
         val_method_key: str | None = None,
         val_gap_key: int | None = None,
     ) -> None:
+        # A model benchmark cannot be described as direct validation when the production gap is longer.
+        if val_gap_key is not None and gap_len > val_gap_key:
+            val_status = f"Validation extrapolée (lacune {gap_len} mois > banc {val_gap_key} mois)"
         for idx in indices:
             if cand.at[idx, "Statut_Donnee"] in OFFICIAL_STATUSES:
                 continue
@@ -669,7 +685,11 @@ def build_candidate_dataset(
                 bench_ref = str(row_orig["Indicateur_Macro_Officiel"])[:120] if pd.notna(row_orig["Indicateur_Macro_Officiel"]) else "—"
                 bench_per = str(row_orig["Annee"])
                 rel_cat = prov["reliability_category"]
-                val_st = "Non validée — valeur originale conservée"
+                val_st = (
+                    "Non validée — ajustement dérivé cohérent"
+                    if changed
+                    else "Non validée — valeur originale conservée"
+                )
                 gap_l = np.nan
                 reason = (
                     "Ajustement dérivé cohérent avec le flux primaire réconcilié"
@@ -762,7 +782,10 @@ def run_reconstruction_pipeline(
     `mode` : `"audit-only"` | `"validate-methods"` | `"generate-candidate"` | `"compare"` | `"full"`.
     """
     from src.reconstruction.comparison import compare_original_vs_candidate, write_comparison_report
-    from src.reconstruction.provenance import ARCHIVED_ORIGINAL_CSV_SHA256
+    from src.reconstruction.provenance import (
+        ARCHIVED_ORIGINAL_CSV_SHA256,
+        ORIGINAL_CSV_SHA256,
+    )
     from src.reconstruction.sensitivity import run_statistical_sensitivity, write_sensitivity_report
 
     out_dir = Path(output_dir)
@@ -861,6 +884,8 @@ def run_reconstruction_pipeline(
             meta_df,
             chg_df,
             outputs["validation"],
+            original_csv_path=original_csv,
+            expected_original_sha256=immut["expected_sha256"],
         )
         comp_path = write_comparison_report(comp, rep_dir / "DATASET_COMPARISON.md")
         outputs["comparison"] = comp
@@ -872,7 +897,10 @@ def run_reconstruction_pipeline(
         outputs["sensitivity_report"] = str(sens_path)
 
     # Re-vérifier l'immutabilité absolue du CSV original en fin de pipeline
-    immut_after = verify_original_dataset_immutability(original_csv)
+    immut_after = verify_original_dataset_immutability(
+        original_csv,
+        expected_sha256=immut["expected_sha256"],
+    )
     if not immut_after["immutable"]:
         raise RuntimeError("ALTÉRATION DÉTECTÉE sur le CSV original après exécution du pipeline !")
     outputs["immutability_after"] = immut_after

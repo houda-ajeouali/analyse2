@@ -9,12 +9,12 @@
   /* Palette institutionnelle */
   --mi-navy: #132F3E;
   --mi-navy-soft: #1B4154;
-  --mi-teal: #0F766E;
-  --mi-teal-hover: #0B5C56;
-  --mi-teal-soft: #E7F4F2;
-  --mi-amber: #C97A1D;
-  --mi-amber-soft: #FDF5EA;
-  --mi-amber-border: #EBD0AC;
+  --mi-teal: #246A83;
+  --mi-teal-hover: #1D566A;
+  --mi-teal-soft: #EAF3F6;
+  --mi-amber: #D69E36;
+  --mi-amber-soft: #FBF6E9;
+  --mi-amber-border: #E8D7AA;
   --mi-canvas: #F4F7F6;
   --mi-surface: #FFFFFF;
   --mi-surface-subtle: #F8FBFA;
@@ -26,7 +26,7 @@
   --mi-error-soft: #FCF0EE;
   --mi-success: #2E8B57;
   --mi-success-soft: #ECF7F0;
-  --mi-steel: #236B8E;
+  --mi-steel: #6B7FA3;
 
   /* Typographie */
   --mi-font: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -99,7 +99,7 @@ section[data-testid="stSidebar"] small {
 }
 
 .mi-sidebar-brand-title span {
-  color: #5EEAD4 !important;
+  color: #48A6A6 !important;
 }
 
 .mi-sidebar-brand-sub {
@@ -143,7 +143,7 @@ section[data-testid="stSidebar"] a[data-testid="stSidebarNavLink"][aria-current=
   background-color: var(--mi-teal) !important;
   color: #FFFFFF !important;
   font-weight: 600 !important;
-  border-left: 3px solid #5EEAD4;
+  border-left: 3px solid #48A6A6;
 }
 
 /* Widgets filtres dans la sidebar (contraste élevé garanti sur fond navy) */
@@ -364,12 +364,18 @@ section[data-testid="stSidebar"] hr {
   border: 1px solid var(--mi-border);
   border-top: 3px solid var(--mi-navy);
   border-radius: var(--mi-radius-md);
-  padding: 0.85rem 1rem;
+  padding: 0.95rem 1.05rem;
   box-shadow: var(--mi-shadow-xs);
+  transition: box-shadow 0.18s ease, transform 0.18s ease;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  min-height: 112px;
+  min-height: 120px;
+}
+
+.mi-kpi-card:hover {
+  box-shadow: 0 5px 16px rgba(19, 47, 62, 0.09);
+  transform: translateY(-1px);
 }
 
 .mi-kpi-card.tone-teal {
@@ -733,5 +739,44 @@ div[data-testid="stPlotlyChart"] {
   .mi-reliability-bar {
     flex-direction: column;
     align-items: flex-start;
+  }
+}
+
+
+/* ── Finition UI/UX : contrôles, hiérarchie et petits écrans ─────────────── */
+.main [data-baseweb="select"] > div,
+.main [data-baseweb="input"] > div,
+.main [data-baseweb="textarea"] > div {
+  border-color: var(--mi-border-strong);
+  border-radius: var(--mi-radius-sm);
+}
+
+.main [data-baseweb="select"] > div:focus-within,
+.main [data-baseweb="input"] > div:focus-within,
+.main [data-baseweb="textarea"] > div:focus-within {
+  border-color: var(--mi-teal) !important;
+  box-shadow: 0 0 0 1px var(--mi-teal);
+}
+
+div[data-testid="stPlotlyChart"] {
+  margin-bottom: 0.65rem;
+}
+
+@media (max-width: 768px) {
+  .mi-kpi-card {
+    min-height: 106px;
+    padding: 0.78rem 0.82rem;
+  }
+  .mi-kpi-label {
+    font-size: 0.70rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mi-kpi-card {
+    transition: none;
+  }
+  .mi-kpi-card:hover {
+    transform: none;
   }
 }

@@ -2,13 +2,15 @@ name: CI — Validation, Tests & Smoke Check
 
 on:
   push:
-    branches: [main, "feature/**"]
+    branches: [main, "feature/**", "audit/**"]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   validate-and-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     strategy:
       matrix:
         python-version: ["3.11", "3.12"]

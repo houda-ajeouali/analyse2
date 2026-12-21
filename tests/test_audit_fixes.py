@@ -41,6 +41,7 @@ from src.reconstruction.provenance import (
     verify_original_dataset_immutability,
 )
 from src.reconstruction.validation import _build_gap_masks
+from src.reconstruction.audit import _calendar_aware_step_metrics
 from src.regression_analysis import _fit_ridge_cv_numpy, run_explanatory_regression
 from src.seasonality_analysis import compute_seasonality_profile
 from src.statistical_insights import generate_automated_statistical_insights
@@ -65,6 +66,30 @@ def raw_df() -> pd.DataFrame:
 @pytest.fixture(scope="module")
 def enriched_df() -> pd.DataFrame:
     return load_mobility_dataset(str(DATA_FILE))
+
+
+def test_reconstruction_audit_january_jump_does_not_bridge_calendar_gaps() -> None:
+    dates = pd.to_datetime(["2021-01-01", "2021-02-01", "2022-01-01", "2022-02-01"])
+    values = [100.0, 110.0, 1000.0, 1100.0]
+
+    result = _calendar_aware_step_metrics(dates, values)
+
+    # Le grand saut février 2021 -> janvier 2022 n'est pas un MoM valide.
+    assert result["jan_mean_pct"] is None
+    assert result["other_mean_pct"] == pytest.approx(10.0)
+    assert result["jan_other_ratio"] is None
+
+
+def test_reconstruction_audit_year_profile_correlation_does_not_bridge_missing_year() -> None:
+    dates = pd.date_range("2020-01-01", periods=12, freq="MS").append(
+        pd.date_range("2022-01-01", periods=12, freq="MS")
+    )
+    values = np.tile(np.arange(1.0, 13.0), 2)
+
+    result = _calendar_aware_step_metrics(dates, values)
+
+    assert result["monthly_share_std"] is not None
+    assert result["year_profile_corr"] is None
 
 
 # =============================================================================
@@ -499,3 +524,74 @@ def test_mi075_reliability_sensitivity_aligns_common_origin(raw_df: pd.DataFrame
     assert "Origine utilisée" in sens_df.columns
     origins = sens_df["Origine utilisée"].replace("—", np.nan).dropna().unique().tolist()
     assert len(origins) == 1, f"Origines non alignées dans la sensibilité : {origins}"
+
+
+# =============================================================================
+# 6. PROVENANCE RGPH & STATUTS DE VALIDATION DES LACUNES LONGUES (MI-081)
+# =============================================================================
+
+
+def test_rgph_2014_and_2024_provincial_anchors_match_hcp(raw_df: pd.DataFrame) -> None:
+    """Les 9 ancrages provinciaux officiels doivent sommer exactement aux tableaux HCP."""
+    expected = {
+        "2014-09": {
+            "Province de Benslimane": 233123,
+            "Province de Berrechid": 484518,
+            "Province d'El Jadida": 786716,
+            "Province de Médiouna": 172680,
+            "Province de Nouaceur": 333604,
+            "Province de Settat": 634184,
+            "Province de Sidi Bennour": 452448,
+            "Préfecture de Casablanca": 3359818,
+            "Préfecture de Mohammadia": 404648,
+        },
+        "2024-09": {
+            "Province de Benslimane": 279517,
+            "Province de Berrechid": 640657,
+            "Province d'El Jadida": 914367,
+            "Province de Médiouna": 345787,
+            "Province de Nouaceur": 672324,
+            "Province de Settat": 652292,
+            "Province de Sidi Bennour": 451930,
+            "Préfecture de Casablanca": 3218036,
+            "Préfecture de Mohammadia": 514057,
+        },
+    }
+    expected_totals = {"2014-09": 6861739, "2024-09": 7688967}
+
+    for census_date, expected_by_zone in expected.items():
+        census = raw_df.loc[
+            (raw_df["Segment"] == "Contexte_Demographique")
+            & (raw_df["Date"] == census_date)
+            & (raw_df["Statut_Donnee"] == "Reelle_Officielle")
+            & raw_df["Zone"].isin(expected_by_zone),
+            ["Zone", "Population_Totale"],
+        ]
+        actual = dict(zip(census["Zone"], census["Population_Totale"].astype(int)))
+        assert actual == expected_by_zone
+        assert sum(actual.values()) == expected_totals[census_date]
+
+
+def test_long_gap_reconstruction_metadata_is_explicitly_extrapolated() -> None:
+    meta_path = ROOT / "data" / "reconstruction" / "reconstruction_metadata.csv"
+    meta = pd.read_csv(meta_path, low_memory=False)
+
+    bus = meta.loc[
+        (meta["Segment"] == "Bus_Casa")
+        & (meta["Zone"] == "Grand Casablanca")
+        & (meta["Indicator"] == "Voyageurs_Mois")
+        & meta["Date"].astype(str).str.match(r"^201[4-8]-"),
+    ]
+    assert len(bus) == 60
+    assert set(pd.to_numeric(bus["Gap_Length"], errors="coerce")) == {60.0}
+    assert set(bus["Validation_Status"]) == {"Validation extrapolée (lacune 60 mois > banc 12 mois)"}
+
+    safety = meta.loc[
+        (meta["Segment"] == "Securite_Routiere")
+        & (meta["Zone"] == "Grand Casablanca")
+        & (meta["Indicator"] == "Nombre_Accidents")
+        & meta["Date"].astype(str).str.match(r"^200[8-9]-|^201[0-1]-"),
+    ]
+    assert len(safety) == 48
+    assert set(pd.to_numeric(safety["Gap_Length"], errors="coerce")) == {48.0}
+    assert set(safety["Validation_Status"]) == {"Validation extrapolée (lacune 48 mois > banc 6 mois)"}

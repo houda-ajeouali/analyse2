@@ -12,12 +12,18 @@ Intègre :
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 import html
 
 import pandas as pd
 import streamlit as st
 from streamlit_folium import st_folium
 
+from src.pedestrian_accessibility import (
+    accessibility_methodology,
+    compute_station_accessibility,
+    load_pedestrian_graph,
+)
 from src.geo_loader import (
     get_layer_availability,
     load_all_layers,
@@ -730,6 +736,65 @@ def render_section_09_territorial(
                 "euclidiennes à vol d'oiseau calculées en UTM Zone 29N (EPSG:32629), et non des isochrones sur réseau piéton réel. "
                 "Aucun score synthétique d'accessibilité non vérifié n'est fabriqué."
             )
+
+            # Analyse complémentaire fondée sur le réseau piéton OSM (Casablanca)
+            st.divider()
+            st.markdown("#### Accessibilité piétonne — Réseau réel OSM (Casablanca)")
+            pedestrian_graph_path = (
+                Path(__file__).resolve().parents[1]
+                / "data" / "geographic" / "pedestrian" / "casablanca_walk.graphml"
+            )
+            if not pedestrian_graph_path.exists():
+                st.info(
+                    "Le graphe piéton local n'est pas encore disponible. "
+                    "Pour le générer une seule fois, exécutez : "
+                    "`python scripts/collect_pedestrian_network.py`. "
+                    "Cette extraction nécessite Internet ; l'application Streamlit "
+                    "n'effectue aucun téléchargement automatique."
+                )
+            else:
+                st.caption(accessibility_methodology())
+                if st.button(
+                    "Calculer l'accessibilité réseau (5 / 10 / 15 min)",
+                    key="run_pedestrian_accessibility",
+                    type="primary",
+                ):
+                    try:
+                        with st.spinner("Calcul des plus courts chemins sur le réseau piéton…"):
+                            pedestrian_graph = load_pedestrian_graph(pedestrian_graph_path)
+                            station_layers = load_all_layers([
+                                "tramway_stations", "busway_stations", "railway_stations"
+                            ])
+                            valid_layers = [
+                                layer for layer in station_layers.values()
+                                if layer is not None and not layer.empty
+                            ]
+                            if not valid_layers:
+                                st.warning("Aucune couche locale de stations n'est disponible.")
+                            else:
+                                stations_network = pd.concat(valid_layers, ignore_index=True)
+                                stations_network = stations_network[
+                                    stations_network.geometry.notna()
+                                    & ~stations_network.geometry.is_empty
+                                    & (stations_network.geometry.geom_type == "Point")
+                                ]
+                                accessibility_df = compute_station_accessibility(
+                                    pedestrian_graph, stations_network,
+                                    thresholds_min=(5, 10, 15),
+                                    walking_speed_kmh=4.5,
+                                )
+                                if accessibility_df.empty:
+                                    st.warning("Aucune station ponctuelle exploitable après validation.")
+                                else:
+                                    st.metric("Stations analysées", len(accessibility_df))
+                                    render_dataframe(styled_table(accessibility_df))
+                                    st.caption(
+                                        "Les comptes représentent les nœuds et arêtes du graphe atteignables "
+                                        "depuis chaque station, et non des habitants couverts. "
+                                        "Les résultats décrivent le réseau OSM à la date d'extraction."
+                                    )
+                    except Exception as exc:
+                        st.error(f"Échec du calcul d'accessibilité piétonne : {exc}")
 
     # =========================================================================
     # ONGLET 3 : SOURCES SIG, VALIDATION & COUVERTURE
