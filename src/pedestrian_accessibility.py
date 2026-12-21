@@ -126,6 +126,7 @@ def build_station_service_area(
     minutes: int = 10,
     walking_speed_kmh: float = DEFAULT_WALKING_SPEED_KMH,
     edge_buffer_m: float = 20.0,
+    station_crs: str | None = None,
 ):
     """Return a conservative visual corridor around network edges reachable in time.
 
@@ -138,16 +139,18 @@ def build_station_service_area(
     if minutes <= 0 or walking_speed_kmh <= 0 or edge_buffer_m <= 0:
         raise ValueError("minutes, walking speed and edge buffer must be positive.")
 
-    point = gpd.GeoSeries([station.geometry], crs=station.crs).to_crs(
+    # iterrows()/iloc[0] return a plain pandas Series and drop GeoDataFrame.crs.
+    # Callers may pass station_crs explicitly; otherwise coordinates are assumed
+    # to already use the graph CRS (the common case for a graph-aligned layer).
+    source_crs = station_crs or getattr(station, "crs", None) or graph.graph["crs"]
+    point = gpd.GeoSeries([station.geometry], crs=source_crs).to_crs(
         graph.graph["crs"]
     ).iloc[0]
     if point.geom_type != "Point":
         raise ValueError("station geometry must be a Point.")
     source = ox.distance.nearest_nodes(graph, X=point.x, Y=point.y)
     node_data = graph.nodes[source]
-    snap_distance = point.distance(
-        __import__("shapely").geometry.Point(node_data["x"], node_data["y"])
-    )
+    snap_distance = point.distance(Point(node_data["x"], node_data["y"]))
     budget_m = walking_speed_kmh * 1000 / 60 * minutes - snap_distance
     if budget_m <= 0:
         return point.buffer(edge_buffer_m)
